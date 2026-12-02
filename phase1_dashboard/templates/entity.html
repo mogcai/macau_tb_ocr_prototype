@@ -22,7 +22,7 @@
   {% endfor %}
 </div>
 
-<h2>同一機構三季</h2>
+<h2>同一機構的已發現結算日</h2>
 <p class="meta">只把資產負債表裡「恰好一個候選標準項」的行排在同一列。沒有對齊的行放在下面。每一格不設合計。缺口不是 0。</p>
 <div class="scroll">
   <table>
@@ -100,7 +100,7 @@
 {% if extra %}
 <section class="panel">
   <h3>未能以單一候選對齊</h3>
-  <p class="meta">同名標籤沒有自動當成同一項目。這些行保留在原報表，不排進三季對照。</p>
+  <p class="meta">同名標籤沒有自動當成同一項目。這些行保留在原報表，不排進跨期對照。</p>
   <table>
     <thead>
       <tr><th>來源標籤</th><th>row_type</th><th>順序</th><th>mapping_status</th><th>候選</th><th>借方</th><th>貸方</th></tr>

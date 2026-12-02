@@ -35,8 +35,8 @@ from phase1_dashboard.present import (
 from phase1_dashboard.scope import (
     BALANCE_SHEET,
     BUCKETS,
-    COMPARISON_DATES,
     bucket_by_id,
+    display_name,
     draft_warnings_for,
 )
 
@@ -85,25 +85,28 @@ def _amount_sides(
     )
 
 
-def _one_sided_amount(row: dict[str, Any]) -> tuple[str, int, bool] | None:
-    """Pick the sole amount side, with a narrow zero-counterpart rule.
+def _one_sided_amount(row: dict[str, Any]) -> tuple[str, int, bool, bool] | None:
+    """Working amount for one catalogue row.
 
-    Exactly one side must be an amount. When both sides are recorded amounts
-    and exactly one of them is zero, the zero is the printed counterpart of the
-    other side, so the non-zero side is selected. The returned flag marks the
-    point for review. Two non-zero sides, or two zero sides, stay unselected.
+    One amount side is used as stored. When both sides are amounts, the
+    working value is the net: the larger side minus the smaller side, kept
+    on the larger side. The third flag is the explicit-zero counterpart.
+    The fourth flag is true whenever both sides are amounts, including an
+    explicit zero. Equal amounts return side ``net`` and minor 0.
+    A blank side is not an amount and is not turned into zero here.
     """
     debit_ok, credit_ok, debit_minor, credit_minor = _amount_sides(row)
     if debit_ok and credit_ok:
-        if debit_minor == 0 and credit_minor != 0:
-            return "credit", int(credit_minor), True
-        if credit_minor == 0 and debit_minor != 0:
-            return "debit", int(debit_minor), True
-        return None
+        assert debit_minor is not None and credit_minor is not None
+        if debit_minor == credit_minor:
+            return "net", 0, debit_minor == 0, True
+        if debit_minor > credit_minor:
+            return "debit", int(debit_minor) - int(credit_minor), credit_minor == 0, True
+        return "credit", int(credit_minor) - int(debit_minor), debit_minor == 0, True
     if debit_ok and debit_minor is not None:
-        return "debit", debit_minor, False
+        return "debit", debit_minor, False, False
     if credit_ok and credit_minor is not None:
-        return "credit", credit_minor, False
+        return "credit", credit_minor, False, False
     return None
 
 
@@ -124,7 +127,17 @@ def _display_amount(minor: int, decimal_places: int) -> str:
 
 
 def _side_label(side: str | None) -> str:
-    return {"debit": "借方", "credit": "貸方"}.get(side or "", "—")
+    return {
+        "debit": "借方",
+        "credit": "貸方",
+        "net": "借貸淨額（借方與貸方相等）",
+    }.get(side or "", "—")
+
+
+NET_CAPTION = (
+    "同一科目借貸雙方都有金額時，圖上是工作定義淨額"
+    "（較大一方減去較小一方），不是兩欄相加，也不是已核實餘額。"
+)
 
 
 def _slot(status: str, reason: str, **extra: Any) -> dict[str, Any]:
@@ -235,25 +248,8 @@ def chart_slot(
         )
     sided = _one_sided_amount(row)
     if sided is None:
-        debit_ok, credit_ok, debit_minor, credit_minor = _amount_sides(row)
-        if debit_ok and credit_ok and debit_minor == 0 and credit_minor == 0:
-            reason = (
-                "借貸兩欄都是 0.00"
-                f"（借方 {_display_amount(0, decimal_places)}；"
-                f"貸方 {_display_amount(0, decimal_places)}），"
-                "沒有非零單邊金額可選，沒有畫入圖。"
-            )
-        elif debit_ok and credit_ok:
-            reason = (
-                "借貸兩欄都是非零值"
-                f"（借方 {_display_amount(debit_minor, decimal_places)}；"
-                f"貸方 {_display_amount(credit_minor, decimal_places)}），"
-                "不能確定單一金額，沒有選邊。"
-            )
-        else:
-            reason = "借貸兩欄不能確定單一金額，沒有選邊。"
-        return _slot("amount_side", reason)
-    side, minor, zero_counterpart = sided
+        return _slot("amount_side", "借貸兩欄不能確定單一金額，沒有選邊。")
+    side, minor, zero_counterpart, net = sided
     source = next(
         (candidate for candidate in row.get("candidates") or []
          if candidate.get("item_key") == item_key),
@@ -281,6 +277,7 @@ def chart_slot(
             "unit_scale": row.get("unit_scale"),
             "amount_decimal_places": decimal_places,
             "zero_counterpart": zero_counterpart,
+            "net": net,
             "financially_validated": False,
             "presented_as_approved_scale": False,
         },
@@ -328,7 +325,7 @@ def _bucket_balance_rows(
     for entity in entities:
         if _is_lifecycle_blocked(entity):
             continue
-        for date in COMPARISON_DATES:
+        for date in sorted(entity["periods"]):
             rows.extend(_balance_rows(entity["periods"][date], rows_by_statement))
     return rows
 
@@ -390,13 +387,14 @@ def _choose_item_and_date(
     entities: list[dict[str, Any]],
     rows_by_statement: dict[str, list[dict[str, Any]]],
     catalogue: dict[str, str | None],
+    dates: tuple[str, ...],
 ) -> tuple[str | None, str]:
     best_key = None
     best_score: tuple[int, tuple[int, int, str]] | None = None
     for key in sorted(catalogue):
         count = sum(
             _chartable_count(entities, rows_by_statement, key, date)
-            for date in COMPARISON_DATES
+            for date in dates
         )
         # Higher count first; then the display preference penalty.
         score = (-count, _item_preference(key))
@@ -404,10 +402,10 @@ def _choose_item_and_date(
             best_key = key
             best_score = score
     if best_key is None:
-        return None, COMPARISON_DATES[-1]
-    best_date = COMPARISON_DATES[-1]
+        return None, dates[-1] if dates else ""
+    best_date = dates[-1] if dates else ""
     best_date_count = -1
-    for date in COMPARISON_DATES:
+    for date in dates:
         count = _chartable_count(entities, rows_by_statement, best_key, date)
         if count > best_date_count or (count == best_date_count and date >= best_date):
             best_date = date
@@ -447,18 +445,22 @@ def build_chart_view(
     bucket = bucket_by_id(bucket_id)
     if bucket is None:
         raise ScopeError("圖表只可以選擇一個分組：本地法人、關聯報表，或外地銀行分行。")
-    if statement_date is not None and statement_date not in COMPARISON_DATES:
-        raise ScopeError("比較日必須是 2026-03-31、2026-06-30 或 2026-09-30。")
     coverage = coverage or build_coverage(
         entities=entities,
         statements=statements,
         rows_by_statement=rows_by_statement,
     )
+    window = tuple(coverage["window"])
+    if statement_date is not None and statement_date not in window:
+        known = "、".join(window) if window else "（已採納名單裡未見結算日）"
+        raise ScopeError(
+            f"結算日不在這份資料庫已出現的日期：{known}。不認識：{statement_date}。"
+        )
     bucket_model = next(item for item in coverage["buckets"] if item["id"] == bucket_id)
     bucket_entities = bucket_model["entities"]
     catalogue = _item_catalogue(_bucket_balance_rows(bucket_entities, rows_by_statement))
     chosen_item, chosen_date = _choose_item_and_date(
-        bucket_entities, rows_by_statement, catalogue
+        bucket_entities, rows_by_statement, catalogue, window
     )
     explicit_item = bool(item_key)
     explicit_date = statement_date is not None
@@ -501,7 +503,7 @@ def build_chart_view(
                     "statement_date": date,
                     **chart_slot(entity["periods"][date], rows_by_statement, item_key),
                 }
-                for date in COMPARISON_DATES
+                for date in window
             ]
             trend_by_entity[entity["entity_id"]] = quarters
             trend_ready[entity["entity_id"]] = any(
@@ -541,7 +543,8 @@ def build_chart_view(
             for item in BUCKETS
         ],
         "statement_date": statement_date,
-        "window": list(COMPARISON_DATES),
+        "window": list(window),
+        "date_notes": list(coverage.get("date_notes") or []),
         "item_key": item_key,
         "item_zh": item_zh,
         "explicit_item": explicit_item,
@@ -590,7 +593,15 @@ def build_chart_view(
         "summed": False,
         "ranked": False,
         "caption": _caption(
-            item_key, item_zh, statement_date, bucket["title"], explicit_item
+            item_key, item_zh, statement_date, bucket["title"], explicit_item,
+            net=any(
+                (slot.get("point") or {}).get("net")
+                for slot in series
+            ) or any(
+                (slot.get("point") or {}).get("net")
+                for quarters in trend_by_entity.values()
+                for slot in quarters
+            ),
         ),
     }
 
@@ -606,7 +617,7 @@ def _kpis(
     usable_cells = 0
     for bucket in coverage["buckets"]:
         for entity in bucket["entities"]:
-            for date in COMPARISON_DATES:
+            for date in coverage["window"]:
                 total_cells += 1
                 if entity["periods"][date]["kind"] == "usable":
                     usable_cells += 1
@@ -632,7 +643,7 @@ def build_coverage_matrix(coverage: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for bucket in coverage["buckets"]:
         cells = []
-        for date in COMPARISON_DATES:
+        for date in coverage["window"]:
             usable = sum(
                 1 for entity in bucket["entities"]
                 if entity["periods"][date]["kind"] == "usable"
@@ -662,6 +673,7 @@ def _caption(
     statement_date: str,
     bucket_title: str,
     explicit_item: bool = False,
+    net: bool = False,
 ) -> str:
     label = item_zh or item_key or "未選候選"
     text = (
@@ -672,6 +684,8 @@ def _caption(
         text += " 預設選了覆蓋最多的候選，不代表指標重要性。"
     if item_key == "user:總計":
         text += " user:總計 不是總資產。"
+    if net:
+        text += " " + NET_CAPTION
     return text
 
 
@@ -727,11 +741,13 @@ def _cross_bank(series: list[dict[str, Any]]) -> dict[str, Any]:
                 "row_type": (
                     slot["point"]["row_type"] if slot["point"] else None
                 ),
+                "display_name": display_name(slot["canonical_zh"]),
                 "zero_counterpart": (
                     slot["point"].get("zero_counterpart")
                     if slot["point"]
                     else None
                 ),
+                "net": slot["point"].get("net") if slot["point"] else False,
                 "mapping_status": (
                     slot["point"]["mapping_status"] if slot["point"] else None
                 ),
@@ -771,7 +787,7 @@ def _trend(quarters: list[dict[str, Any]]) -> dict[str, Any]:
     if not quarters:
         reason = "未選機構。"
     elif not points:
-        reason = "這間機構三季都沒有可畫的單一候選。缺季不是 0。"
+        reason = "這間機構在已發現的結算日都沒有可畫的單一候選。缺期不是 0。"
     elif len(signatures) > 1:
         signature_note, _ = _mismatch_note(points)
         reason = signature_note
@@ -844,6 +860,8 @@ def _bar_svg(series: list[dict[str, Any]]) -> str:
     max_abs = max((abs(value) for value in values), default=Decimal(0)) or Decimal(1)
     side = bars[0]["point"]["side"]
     side_label = _side_label(side)
+    if any(slot["point"].get("net") for slot in bars):
+        side_label = f"{side_label} · 借貸淨額"
     row_h = 52
     label_w = 308
     plot_w = 430
@@ -861,7 +879,9 @@ def _bar_svg(series: list[dict[str, Any]]) -> str:
     for index, slot in enumerate(series):
         y = pad_top + index * row_h
         parts.append(
-            f'<text x="8" y="{y + 28}" class="bar-label">{_esc(slot["canonical_zh"])}</text>'
+            f'<text x="8" y="{y + 28}" class="bar-label">'
+        f'<title>{_esc(slot["canonical_zh"])}</title>'
+        f'{_esc(display_name(slot["canonical_zh"]))}</text>'
         )
         if not slot["included_in_chart"]:
             parts.append(
@@ -878,6 +898,7 @@ def _bar_svg(series: list[dict[str, Any]]) -> str:
             f'<rect x="{x}" y="{y + 10}" width="{span}" height="22" class="bar" '
             f'data-name="{_esc(slot["canonical_zh"])}" data-minor="{point["minor"]}" '
             f'data-display="{_esc(point["display"])}" data-order="{index}" '
+            f'data-net="{1 if point.get("net") else 0}" '
             f'data-zero-counterpart="{1 if point.get("zero_counterpart") else 0}" '
             f'data-row-type="{_esc(point["row_type"])}"></rect>'
         )
@@ -905,6 +926,8 @@ def _trend_svg(quarters: list[dict[str, Any]], mode: str | None) -> str:
     ]
     side = points[0]["point"]["side"]
     side_label = _side_label(side)
+    if any(slot["point"].get("net") for slot in points):
+        side_label = f"{side_label} · 借貸淨額"
     decimal_places = points[0]["point"]["amount_decimal_places"]
     width = 640
     height = 280
@@ -914,7 +937,11 @@ def _trend_svg(quarters: list[dict[str, Any]], mode: str | None) -> str:
     bottom = 52
     plot_w = width - left - right
     plot_h = height - top - bottom
-    xs = [left + int(index * plot_w / 2) for index in range(3)]
+    count = max(len(quarters), 1)
+    xs = [
+        left + int(index * plot_w / max(count - 1, 1))
+        for index in range(count)
+    ]
     value_min = min(values)
     value_max = max(values)
     spread = value_max - value_min
@@ -981,6 +1008,7 @@ def _trend_svg(quarters: list[dict[str, Any]], mode: str | None) -> str:
             f'<circle cx="{x}" cy="{y}" r="5" class="bar" '
             f'data-date="{_esc(slot["statement_date"])}" data-minor="{point["minor"]}" '
             f'data-display="{_esc(point["display"])}" '
+            f'data-net="{1 if point.get("net") else 0}" '
             f'data-zero-counterpart="{1 if point.get("zero_counterpart") else 0}" '
             f'data-row-type="{_esc(point["row_type"])}"></circle>'
         )

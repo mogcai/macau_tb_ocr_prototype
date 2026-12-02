@@ -119,8 +119,8 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(statement["identity_status"], "proposed")
         self.assertTrue(is_usable_statement(statement))
 
-    def test_outside_window_and_unadopted_are_not_usable(self) -> None:
-        self.assertFalse(is_usable_statement(_statement("e", LEGAL_BANKS[0], "2025-12-31")))
+    def test_adopted_date_is_usable_and_unadopted_is_not(self) -> None:
+        self.assertTrue(is_usable_statement(_statement("e", LEGAL_BANKS[0], "2025-12-31")))
         self.assertFalse(is_usable_statement(
             _statement("e", LEGAL_BANKS[0], "2026-03-31", adopted=False)
         ))
@@ -937,18 +937,28 @@ class DashboardFixtureTests(unittest.TestCase):
         connection = sqlite3.connect(self.db_path)
         try:
             placeholders = ",".join("?" for _ in ADOPTED_NAMES)
-            dates = ",".join("?" for _ in COMPARISON_DATES)
+            discovered = connection.execute(
+                f"""
+                SELECT DISTINCT s.statement_date
+                FROM statements s
+                JOIN reporting_entities e ON e.entity_id = s.reporting_entity_id
+                WHERE e.canonical_zh IN ({placeholders})
+                  AND length(s.statement_date) = 10
+                ORDER BY s.statement_date
+                """,
+                tuple(ADOPTED_NAMES),
+            ).fetchall()
             usable = connection.execute(
                 f"""
                 SELECT COUNT(*)
                 FROM statements s
                 JOIN reporting_entities e ON e.entity_id = s.reporting_entity_id
                 WHERE e.canonical_zh IN ({placeholders})
-                  AND s.statement_date IN ({dates})
+                  AND length(s.statement_date) = 10
                   AND s.statement_status = 'active'
                   AND s.adopted_statement_extraction_id IS NOT NULL
                 """,
-                tuple(ADOPTED_NAMES) + COMPARISON_DATES,
+                tuple(ADOPTED_NAMES),
             ).fetchone()[0]
             covered = connection.execute(
                 f"""
@@ -956,19 +966,23 @@ class DashboardFixtureTests(unittest.TestCase):
                 FROM statements s
                 JOIN reporting_entities e ON e.entity_id = s.reporting_entity_id
                 WHERE e.canonical_zh IN ({placeholders})
-                  AND s.statement_date IN ({dates})
+                  AND length(s.statement_date) = 10
                   AND s.statement_status = 'active'
                   AND s.adopted_statement_extraction_id IS NOT NULL
                 GROUP BY e.canonical_zh, s.statement_date
                 """,
-                tuple(ADOPTED_NAMES) + COMPARISON_DATES,
+                tuple(ADOPTED_NAMES),
             ).fetchall()
         finally:
             connection.close()
         body = self.client.get("/api/coverage").json()
         self.assertEqual(body["usable_statement_count"], usable)
-        self.assertEqual(body["gap_count"], len(ADOPTED_NAMES) * len(COMPARISON_DATES) - len(covered))
-        self.assertEqual(body["window"], list(COMPARISON_DATES))
+        self.assertEqual(
+            body["gap_count"],
+            len(ADOPTED_NAMES) * len(discovered) - len(covered),
+        )
+        self.assertEqual(body["window"], [row[0] for row in discovered])
+        self.assertIn("2025-12-31", body["window"])
         self.assertFalse(body["mapping"]["safely_cross_comparable"])
         self.assertFalse(body["aggregate"]["computed"])
         self.assertIsNone(body["aggregate"]["legal_bank_sum"])
@@ -1032,7 +1046,12 @@ class DashboardFixtureTests(unittest.TestCase):
         libo = next(item for item in buckets["legal"]["entities"] if item["canonical_zh"] == "立橋銀行股份有限公司")
         self.assertEqual(libo["registry_status"], "proposed")
         outside_dates = [item["statement_date"] for item in body["outside_window"]]
-        self.assertIn("2025-12-31", outside_dates)
+        self.assertNotIn("2025-12-31", outside_dates)
+        self.assertEqual(libo["periods"]["2025-12-31"]["kind"], "usable")
+        sparse = next(item for item in body["date_notes"] if item["statement_date"] == "2025-12-31")
+        self.assertFalse(sparse["complete_panel"])
+        self.assertLess(sparse["adopted_count"], 15)
+        self.assertIn("不是", sparse["note"])
         self.assertTrue(all(item["amounts"] is None for item in body["outside_window"]))
         encoded = str(body)
         for poison in POISONS:
@@ -1043,7 +1062,14 @@ class DashboardFixtureTests(unittest.TestCase):
         self.assertEqual(blocked.status_code, 400)
         self.assertIsNone(blocked.json()["amounts"])
         outside = self.client.get("/api/compare", params={"bucket": "legal", "statement_date": "2025-12-31"})
-        self.assertEqual(outside.status_code, 400)
+        self.assertEqual(outside.status_code, 200)
+        sparse = next(
+            item for item in outside.json()["date_notes"]
+            if item["statement_date"] == "2025-12-31"
+        )
+        self.assertFalse(sparse["complete_panel"])
+        unknown = self.client.get("/api/compare", params={"bucket": "legal", "statement_date": "1999-01-01"})
+        self.assertEqual(unknown.status_code, 400)
         catalogue = self.client.get(
             "/api/compare",
             params={"bucket": "legal", "statement_date": "2026-06-30"},
@@ -1130,9 +1156,9 @@ class DashboardFixtureTests(unittest.TestCase):
         self.assertEqual(gap["rows"], [])
         self.assertNotIn(str(POISON_NOT_ADOPTED), str(gap))
         outside = self.client.get(f"/api/statements/{self.meta['outside_statement_id']}").json()
-        self.assertFalse(outside["usable"])
-        self.assertEqual(outside["rows"], [])
-        self.assertNotIn(str(POISON_OUTSIDE), str(outside))
+        self.assertTrue(outside["usable"])
+        self.assertTrue(outside["in_window"])
+        self.assertIn(str(POISON_OUTSIDE), str(outside))
         missing = self.client.get(f"/api/statements/{self.meta['outsider_statement_id']}")
         self.assertEqual(missing.status_code, 404)
         outsider = self.client.get(f"/api/entities/{self.meta['outsider_entity_id']}")
@@ -1288,6 +1314,34 @@ class DashboardFixtureTests(unittest.TestCase):
         self.assertFalse(Path(str(self.db_path) + "-wal").exists())
 
 
+    def test_batch_page_names_dates_and_working_rules(self) -> None:
+        page = self.client.get("/batch", params={"bucket": "legal"})
+        self.assertEqual(page.status_code, 200)
+        text = page.text
+        self.assertIn("國際銀行", text)
+        self.assertIn("商業銀行", text)
+        self.assertNotIn("澳國", text)
+        self.assertNotIn("澳商", text)
+        self.assertIn("通知存款空白按工作規則顯示為 0", text)
+        self.assertIn("不是金管局官方", text)
+        self.assertIn("2025-12-31", text)
+        self.assertIn("不是 15 家完整比較", text)
+        self.assertIn("user:AMCM存款", text)
+        self.assertNotIn("不良貸款", text)
+        legal = self.client.get("/api/coverage").json()
+        icbc = next(
+            entity for bucket in legal["buckets"] if bucket["id"] == "legal"
+            for entity in bucket["entities"]
+            if entity["canonical_zh"] == "中國工商銀行(澳門)股份有限公司"
+            and entity.get("entity_id")
+        )
+        browse = self.client.get(f"/entities/{icbc['entity_id']}?date=2026-06-30")
+        self.assertEqual(browse.status_code, 200)
+        self.assertIn("2026-06-30", browse.text)
+        mixed = self.client.get("/batch", params={"bucket": "all"})
+        self.assertEqual(mixed.status_code, 400)
+
+
 class ChartBoundaryTests(unittest.TestCase):
     def _row(self, item_key: str, minor: int | None, *, debit_state="amount", credit_state="blank",
              credit_minor=None, item_status="approved", keys=None, currency="MOP", unit_scale=1,
@@ -1389,7 +1443,7 @@ class ChartBoundaryTests(unittest.TestCase):
         self.assertEqual(statuses[name], "ambiguous")
         self.assertEqual(statuses[other], "inactive_candidate")
         self.assertEqual(statuses[LEGAL_BANKS[2]], "metadata")
-        self.assertEqual(statuses[LEGAL_BANKS[3]], "amount_side")
+        self.assertEqual(statuses[LEGAL_BANKS[3]], "chart")
         for slot in view["cross_bank"]["slots"]:
             self.assertIsNone(slot["minor"])
 
@@ -1398,6 +1452,7 @@ class ChartBoundaryTests(unittest.TestCase):
         view = self._view(
             {
                 (name, "2026-03-31"): self._row("user:現金", 10),
+                (LEGAL_BANKS[1], "2026-06-30"): self._row("user:現金", 1),
                 (name, "2026-09-30"): self._row("user:現金", 30),
             },
             bucket_id="legal",
@@ -1427,6 +1482,227 @@ class ChartBoundaryTests(unittest.TestCase):
         self.assertTrue(view["trend"]["drawn"])
         self.assertFalse(view["financially_validated"])
         self.assertFalse(view["is_total_assets"])
+
+
+class BatchWorkingRuleTests(unittest.TestCase):
+    def _line(self, key: str, *, credit: int | None = None, debit: int | None = None) -> dict:
+        return {
+            "statement_row_id": "sr-" + key,
+            "statement_type": "balance_sheet",
+            "label": key,
+            "row_type": "item",
+            "statement_order": 1,
+            "mapping_status": "proposed",
+            "candidates": [{
+                "item_key": key,
+                "item_zh": key,
+                "item_status": "approved",
+                "merged_into_standard_item_id": None,
+                "catalogue_current": True,
+            }],
+            "catalogue_current": True,
+            "debit_state": "amount" if debit is not None else "blank",
+            "credit_state": "amount" if credit is not None else "blank",
+            "debit": {"minor": debit, "text": None, "reading": None},
+            "credit": {"minor": credit, "text": None, "reading": None},
+            "currency": "MOP",
+            "unit_scale": 1,
+            "metadata_compliant": True,
+            "amount_decimal_places": 2,
+            "reporting_scope": "bank",
+        }
+
+    def _view(self, specs: dict[tuple[str, str], list[dict]], **kwargs):
+        from phase1_dashboard.working import build_batch_view
+        names = []
+        for name, _date in specs:
+            if name not in names:
+                names.append(name)
+        entities = [_entity(f"e{index}", name) for index, name in enumerate(names)]
+        by_name = {entity["canonical_zh"]: entity for entity in entities}
+        statements = []
+        rows: dict[str, list] = {}
+        for (name, date), lines in specs.items():
+            statement = _statement(by_name[name]["entity_id"], name, date)
+            statements.append(statement)
+            stamped = []
+            for line in lines:
+                row = dict(line)
+                row["statement_id"] = statement["statement_id"]
+                stamped.append(row)
+            rows[statement["statement_id"]] = stamped
+        return build_batch_view(
+            entities=entities,
+            statements=statements,
+            rows_by_statement=rows,
+            **kwargs,
+        )
+
+    def _deposits(self, *, notice_credit: int | None, demand_mop: int | None, demand_fx: int | None) -> list[dict]:
+        lines = [
+            self._line("user:活期存款>澳門元", credit=demand_mop),
+            self._line("user:活期存款>外幣", credit=demand_fx),
+            self._line("user:定期存款>澳門元", credit=300),
+            self._line("user:定期存款>外幣", credit=40),
+            self._line("user:通知存款>澳門元", credit=notice_credit),
+            self._line("user:通知存款>外幣", credit=0),
+            self._line("user:公共機構存款", credit=50),
+            self._line("user:AMCM存款>澳門元", credit=9_000_000),
+            self._line("user:放款", debit=800),
+        ]
+        if notice_credit is None:
+            lines[4] = self._line("user:通知存款>澳門元")
+        return lines
+
+    def test_display_names_replace_awkward_abbreviations(self) -> None:
+        from phase1_dashboard.scope import display_name
+        self.assertEqual(display_name("澳門國際銀行股份有限公司"), "國際銀行")
+        self.assertEqual(display_name("澳門商業銀行股份有限公司"), "商業銀行")
+        self.assertNotIn("澳國", display_name("澳門國際銀行股份有限公司"))
+        self.assertNotIn("澳商", display_name("澳門商業銀行股份有限公司"))
+        self.assertEqual(display_name("中國工商銀行股份有限公司澳門分行"), "工銀分行")
+
+    def test_notice_blank_is_zero_and_other_blanks_are_not(self) -> None:
+        name = LEGAL_BANKS[0]
+        view = self._view(
+            {(name, "2026-06-30"): self._deposits(notice_credit=None, demand_mop=1000, demand_fx=200)},
+            bucket_id="legal",
+            statement_date="2026-06-30",
+        )
+        slot = view["deposits"][0]
+        self.assertTrue(slot["included"])
+        self.assertTrue(slot["notice_blank_as_zero"])
+        self.assertEqual(slot["minor"], 1000 + 200 + 300 + 40 + 0 + 0 + 50)
+        self.assertNotEqual(slot["minor"], slot["minor"] + 9_000_000)
+        self.assertTrue(slot["amcm_present"])
+        self.assertIn("通知存款空白按工作規則顯示為 0", view["footnotes"][0])
+        broken = self._deposits(notice_credit=0, demand_mop=None, demand_fx=200)
+        missing = self._view(
+            {(name, "2026-06-30"): broken},
+            bucket_id="legal",
+            statement_date="2026-06-30",
+        )
+        demand = missing["deposits"][0]
+        self.assertFalse(demand["included"])
+        self.assertIsNone(demand["minor"])
+        self.assertIn("空白", demand["reason"])
+        self.assertIn("澳門元", demand["reason"])
+        self.assertFalse(missing["ratios"][0]["included"])
+
+    def test_branch_demand_blank_does_not_fill_deposits_or_ldr(self) -> None:
+        branch = "中國工商銀行股份有限公司澳門分行"
+        lines = [
+            self._line("user:活期存款>澳門元"),
+            self._line("user:活期存款>外幣", credit=500),
+            self._line("user:定期存款>澳門元", credit=10),
+            self._line("user:定期存款>外幣", credit=10),
+            self._line("user:通知存款>澳門元"),
+            self._line("user:通知存款>外幣"),
+            self._line("user:公共機構存款", credit=10),
+            self._line("user:放款", debit=400),
+            self._line("user:AMCM存款", credit=8_000_000),
+        ]
+        view = self._view(
+            {(branch, "2026-06-30"): lines},
+            bucket_id="related",
+            statement_date="2026-06-30",
+        )
+        slot = next(item for item in view["deposits"] if item["canonical_zh"] == branch)
+        self.assertEqual(slot["display_name"], "工銀分行")
+        self.assertFalse(slot["included"])
+        self.assertIsNone(slot["minor"])
+        self.assertIn("活期" , slot["reason"] + slot["components"][0].get("reason", ""))
+        ratio = next(item for item in view["ratios"] if item["canonical_zh"] == branch)
+        loan = next(item for item in view["loans"] if item["canonical_zh"] == branch)
+        self.assertFalse(ratio["included"])
+        self.assertNotIn("8000000", str(view["deposits"]))
+        self.assertTrue(loan["included"])
+
+    def test_unadopted_and_missing_periods_are_not_zero(self) -> None:
+        name = LEGAL_BANKS[0]
+        statement = _statement("e0", name, "2026-06-30", adopted=False)
+        other = _statement("e0", name, "2026-03-31")
+        rows = {other["statement_id"]: [self._line("user:放款", debit=10)]}
+        rows[other["statement_id"]][0]["statement_id"] = other["statement_id"]
+        from phase1_dashboard.working import build_batch_view
+        model = build_batch_view(
+            bucket_id="legal",
+            statement_date="2026-06-30",
+            entity_id=None,
+            entities=[_entity("e0", name)],
+            statements=[statement, other],
+            rows_by_statement=rows,
+        )
+        self.assertFalse(model["loans"][0]["included"])
+        self.assertIsNone(model["loans"][0]["minor"])
+        self.assertIn("不是 0", model["loans"][0]["reason"])
+        sparse = next(item for item in model["date_notes"] if item["statement_date"] == "2026-03-31")
+        self.assertFalse(sparse["complete_panel"])
+        self.assertEqual(sparse["adopted_count"], 1)
+
+    def test_both_amount_sides_are_a_labelled_net(self) -> None:
+        name = LEGAL_BANKS[2]
+        lines = self._deposits(notice_credit=0, demand_mop=100, demand_fx=20)
+        lines[-1] = self._line("user:放款", debit=500, credit=100)
+        view = self._view(
+            {(name, "2026-06-30"): lines},
+            bucket_id="legal",
+            statement_date="2026-06-30",
+        )
+        loan = next(item for item in view["loans"] if item["canonical_zh"] == name)
+        self.assertTrue(loan["included"])
+        self.assertTrue(loan["net"])
+        self.assertEqual(loan["minor"], 400)
+        self.assertIn("借貸淨額", view["loan_svg"])
+        self.assertIn("大豐", loan["display_name"])
+
+    def test_bnu_uses_parent_mop_and_buckets_stay_separate(self) -> None:
+        bnu = "大西洋銀行股份有限公司"
+        legal = "中國工商銀行(澳門)股份有限公司"
+        group = "中國工商銀行(澳門)股份有限公司(集團)"
+        bnu_lines = [
+            self._line("user:活期存款", credit=700),
+            self._line("user:活期存款>外幣", credit=30),
+            self._line("user:定期存款", credit=200),
+            self._line("user:定期存款>外幣", credit=20),
+            self._line("user:通知存款"),
+            self._line("user:通知存款>外幣"),
+            self._line("user:公共機構存款", credit=15),
+            self._line("user:放款", debit=500, credit=0),
+        ]
+        twin = [self._line("user:放款", debit=500)]
+        view = self._view(
+            {
+                (bnu, "2026-06-30"): bnu_lines,
+                (legal, "2026-06-30"): twin,
+                (group, "2026-06-30"): twin,
+            },
+            bucket_id="legal",
+            statement_date="2026-06-30",
+        )
+        names = [slot["canonical_zh"] for slot in view["loans"]]
+        self.assertIn(bnu, names)
+        self.assertIn(legal, names)
+        self.assertNotIn(group, names)
+        bnu_slot = next(slot for slot in view["deposits"] if slot["canonical_zh"] == bnu)
+        self.assertTrue(bnu_slot["included"])
+        self.assertTrue(bnu_slot["notice_blank_as_zero"])
+        self.assertEqual(bnu_slot["minor"], 700 + 30 + 200 + 20 + 0 + 0 + 15)
+        self.assertEqual(view["loans"][names.index(bnu)]["net"], True)
+        self.assertIn("大西洋", view["footnotes"][3])
+        related = self._view(
+            {
+                (bnu, "2026-06-30"): bnu_lines,
+                (legal, "2026-06-30"): twin,
+                (group, "2026-06-30"): twin,
+            },
+            bucket_id="related",
+            statement_date="2026-06-30",
+        )
+        related_names = [slot["canonical_zh"] for slot in related["loans"]]
+        self.assertIn(group, related_names)
+        self.assertNotIn(legal, related_names)
+        self.assertNotIn(bnu, related_names)
 
 
 if __name__ == "__main__":

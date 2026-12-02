@@ -12,6 +12,7 @@
     <h1>澳門銀行數據儀表板 <span class="version">初部 · 只讀</span></h1>
     <p>只讀 V3 · 只在 127.0.0.1 · 沒有登入機制 · 不是 Workbench · 不是財務核實 · 不是公眾產品</p>
     <nav>
+      <a href="/batch">首批</a>
       <a href="/">總覽</a>
       <a href="/matrix">多選對比</a>
       <a href="/entities">銀行資料庫</a>
@@ -21,13 +22,18 @@
     </nav>
   </header>
   <main>
+    {% if request is defined and request.query_params.get('label') == 'test' %}
+    <section class="banner">
+      <strong>測試數據。</strong> 這是合成資料庫的畫面，不是 Tony 的快照，也不是已核實的財務數字。
+    </section>
+    {% endif %}
     <section class="banner">
       <strong>{{ not_comparable }}</strong>
     </section>
     {% block content %}{% endblock %}
   </main>
   <footer>
-    比較窗：{{ window|join("、") }}。可用數只計 adopted；圖表是候選行觀察，不是已核定指標。未有已發布報表，正式 KPI、排名及行業合計未啟用。本頁不計算 8 間或 15 間合計。
+    結算日來自這份資料庫：{{ window|join("、") }}。某一日若不是 15 家都已採納，就不是完整比較。可用數只計 adopted；圖表不是已核定指標，也不是金管局官方比率。本頁不計算 8 間或 15 間合計。
   </footer>
 </body>
 </html>

@@ -11,7 +11,6 @@ from phase1_dashboard.scope import (
     ADOPTED_NAMES,
     BALANCE_SHEET,
     BUCKETS,
-    COMPARISON_DATES,
     MAPPING_STATUSES,
     NOT_SAFELY_COMPARABLE,
     PERIMETER_REASON,
@@ -26,15 +25,36 @@ class ScopeError(ValueError):
     """The requested slice is outside the adopted perimeter."""
 
 
-def is_usable_statement(statement: dict[str, Any]) -> bool:
-    """Adopted, active, in the adopted name list, and inside the three-quarter window.
+def discover_statement_dates(statements: list[dict[str, Any]]) -> tuple[str, ...]:
+    """Settlement dates that actually appear for the adopted-name list.
 
+    Nothing here invents a one-year or three-quarter window. A sparse date
+    stays in the list so its points can be drawn, and callers must not
+    describe it as a complete 15-entity comparison.
+    """
+    found: set[str] = set()
+    for statement in statements:
+        date = statement.get("statement_date")
+        if statement.get("canonical_zh") not in ADOPTED_NAMES:
+            continue
+        if isinstance(date, str) and len(date) == 10:
+            found.add(date)
+    return tuple(sorted(found))
+
+
+def is_usable_statement(statement: dict[str, Any]) -> bool:
+    """Adopted, active, and in the adopted name list.
+
+    The settlement date is not filtered to a hard-coded window.
     ``identity_status`` and ``metadata_status`` are not a second rejection.
     A proposed identity on an adopted statement stays in the usable set.
+    Missing periods and unadopted statements are not usable, and are not zero.
     """
+    date = statement.get("statement_date")
     return (
         statement.get("canonical_zh") in ADOPTED_NAMES
-        and statement.get("statement_date") in COMPARISON_DATES
+        and isinstance(date, str)
+        and len(date) == 10
         and statement.get("statement_status") == "active"
         and bool(statement.get("adopted_statement_extraction_id"))
     )
@@ -341,12 +361,13 @@ def build_coverage(
     for matches in by_name.values():
         matches.sort(key=lambda entity: entity.get("entity_id") or "")
 
+    window = discover_statement_dates(statements)
     in_window: list[dict[str, Any]] = []
     outside: list[dict[str, Any]] = []
     for statement in statements:
         if statement.get("canonical_zh") not in ADOPTED_NAMES:
             continue
-        if statement.get("statement_date") in COMPARISON_DATES:
+        if statement.get("statement_date") in window:
             in_window.append(statement)
         else:
             outside.append(_excluded_identity(statement))
@@ -375,9 +396,9 @@ def build_coverage(
             if not matches:
                 periods = {
                     date: _gap("庫內未找到此 canonical_zh")
-                    for date in COMPARISON_DATES
+                    for date in window
                 }
-                gap_count += len(COMPARISON_DATES)
+                gap_count += len(window)
                 entity_rows.append({
                     "canonical_zh": name,
                     "resolved": False,
@@ -397,7 +418,7 @@ def build_coverage(
                     if statement.get("entity_id") == entity.get("entity_id")
                 ]
                 periods = {}
-                for date in COMPARISON_DATES:
+                for date in window:
                     cell = _period_cell(
                         [statement for statement in owned if statement.get("statement_date") == date],
                         counts_by_statement,
@@ -428,7 +449,8 @@ def build_coverage(
 
     unmapped = mapping_totals["unmapped"]
     return {
-        "window": list(COMPARISON_DATES),
+        "window": list(window),
+        "date_notes": _date_notes(buckets, window),
         "usable_statement_count": len(usable),
         "gap_count": gap_count,
         "buckets": buckets,
@@ -448,10 +470,49 @@ def build_coverage(
     }
 
 
+def _unknown_date_message(window: tuple[str, ...], requested: str) -> str:
+    known = "、".join(window) if window else "（已採納名單裡未見結算日）"
+    return f"結算日不在這份資料庫已出現的日期：{known}。不認識：{requested}。"
+
+
+def _date_notes(
+    buckets: list[dict[str, Any]], window: tuple[str, ...]
+) -> list[dict[str, Any]]:
+    """Say when a date is only a partial adopted panel."""
+    notes: list[dict[str, Any]] = []
+    perimeter = len(ADOPTED_NAMES)
+    for date in window:
+        adopted = sum(
+            1
+            for bucket in buckets
+            for entity in bucket["entities"]
+            if (entity["periods"].get(date) or {}).get("kind") == "usable"
+        )
+        complete = adopted == perimeter and perimeter > 0
+        if complete:
+            note = (
+                f"{date} 的 {perimeter} 家都有已採納報表。"
+                "這仍不是官方同比，也不是行業合計。"
+            )
+        else:
+            note = (
+                f"{date} 只有 {adopted} 家已採納，不是 {perimeter} 家完整比較，"
+                "也不能當成完整的同比。"
+            )
+        notes.append({
+            "statement_date": date,
+            "adopted_count": adopted,
+            "perimeter": perimeter,
+            "complete_panel": complete,
+            "note": note,
+        })
+    return notes
+
+
 def build_compare(
     *,
     bucket_id: str,
-    statement_date: str,
+    statement_date: str | None,
     item_key: str | None,
     display: str | None,
     entities: list[dict[str, Any]],
@@ -461,8 +522,13 @@ def build_compare(
     bucket = bucket_by_id(bucket_id)
     if bucket is None:
         raise ScopeError("比較只可以選擇一個分組：本地法人、關聯報表，或外地銀行分行。")
-    if statement_date not in COMPARISON_DATES:
-        raise ScopeError("比較日必須是 2026-03-31、2026-06-30 或 2026-09-30。")
+    window = discover_statement_dates(statements)
+    if statement_date is None:
+        if not window:
+            raise ScopeError("這份資料庫的已採納名單裡未見結算日。")
+        statement_date = window[-1]
+    if statement_date not in window:
+        raise ScopeError(_unknown_date_message(window, statement_date))
     chosen_display = display if display in {"amount", "share"} else "amount"
     coverage = build_coverage(
         entities=entities,
@@ -511,6 +577,8 @@ def build_compare(
         "bucket_title": bucket["title"],
         "bucket_rule": bucket["rule"],
         "statement_date": statement_date,
+        "date_notes": list(coverage.get("date_notes") or []),
+        "window": list(coverage["window"]),
         "statement_type": BALANCE_SHEET,
         "item_key": item_key or None,
         "needs_item": not item_key,
@@ -557,12 +625,13 @@ def build_entity_detail(
                 break
     if found is None or bucket_meta is None:
         return None
-    if selected_date is not None and selected_date not in COMPARISON_DATES:
-        raise ScopeError("期間必須是 2026-03-31、2026-06-30 或 2026-09-30。")
-    date = selected_date if selected_date in COMPARISON_DATES else _default_date(found)
+    window = tuple(sorted(found["periods"]))
+    if selected_date is not None and selected_date not in window:
+        raise ScopeError(_unknown_date_message(window, selected_date))
+    date = selected_date if selected_date in window else _default_date(found)
     pivot_items: dict[str, dict[str, Any]] = {}
-    unaligned: dict[str, list[dict[str, Any]]] = {item: [] for item in COMPARISON_DATES}
-    for period in COMPARISON_DATES:
+    unaligned: dict[str, list[dict[str, Any]]] = {item: [] for item in window}
+    for period in window:
         cell = found["periods"][period]
         for row in _balance_rows(cell, rows_by_statement):
             keys = candidate_keys(row)
@@ -592,7 +661,7 @@ def build_entity_detail(
     for key in sorted(pivot_items):
         item = pivot_items[key]
         cells = {}
-        for period in COMPARISON_DATES:
+        for period in window:
             period_cell = found["periods"][period]
             if period_cell["kind"] == "gap":
                 cells[period] = {
@@ -641,7 +710,7 @@ def build_entity_detail(
         "selected_rows_by_statement": _selected_statement_rows(selected, rows_by_statement),
         "pivot": pivot,
         "unaligned": unaligned,
-        "window": list(COMPARISON_DATES),
+        "window": list(window),
         "summed": False,
         "safely_cross_comparable": False,
         "amounts_are_financially_verified": False,
@@ -678,7 +747,11 @@ def build_statement_view(
         "identity_status": statement.get("identity_status"),
         "metadata_status": statement.get("metadata_status"),
         "entity_name_raw": statement.get("entity_name_raw"),
-        "in_window": statement.get("statement_date") in COMPARISON_DATES,
+        "in_window": (
+            statement.get("canonical_zh") in ADOPTED_NAMES
+            and isinstance(statement.get("statement_date"), str)
+            and len(statement.get("statement_date")) == 10
+        ),
         "usable": usable,
         "rows": rows if usable else [],
         "amounts": None,
@@ -691,9 +764,12 @@ def build_statement_view(
 
 
 def _blocked_statement_reason(statement: dict[str, Any]) -> str:
-    if statement.get("statement_date") not in COMPARISON_DATES:
-        return "這份報表不在比較窗（2026-03-31、2026-06-30、2026-09-30）。不計入可用集，不顯示金額。"
-    return "這份報表在比較窗內但未 adopted。只記為缺口，不顯示金額。"
+    if statement.get("canonical_zh") not in ADOPTED_NAMES:
+        return "不在已採納名單。不計入可用集，不顯示金額。"
+    date = statement.get("statement_date")
+    if not isinstance(date, str) or len(date) != 10:
+        return "結算日不是可用日期。不計入可用集，不顯示金額。"
+    return "這份報表未 adopted。只記為缺口，不顯示金額。缺期和未採納都不是 0。"
 
 
 def _count_rows(rows: list[dict[str, Any]]) -> dict[str, int]:
@@ -955,10 +1031,11 @@ def _accumulate_catalogue(catalogue: dict[str, dict[str, Any]], rows: list[dict[
 
 
 def _default_date(entity: dict[str, Any]) -> str:
-    for date in reversed(COMPARISON_DATES):
+    dates = tuple(sorted(entity["periods"]))
+    for date in reversed(dates):
         if entity["periods"][date]["kind"] == "usable":
             return date
-    return COMPARISON_DATES[-1]
+    return dates[-1] if dates else ""
 
 
 def _selected_statement_rows(

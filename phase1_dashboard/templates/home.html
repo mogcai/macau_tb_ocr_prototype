@@ -97,8 +97,9 @@
   <ol class="point-list">
     {% for slot in model.cross_bank.slots if slot.included_in_chart %}
     <li>
-      {{ slot.canonical_zh }} · {{ slot.display }} · {{ slot.mapping_status }}{% if slot.mapping_status != "approved" %}（未核准候選）{% endif %} · row_type {{ slot.row_type or "—" }}
-      {% if slot.zero_counterpart %} · 對邊為 0.00，按 0 對邊規則選{{ "借方" if model.cross_bank.side == "debit" else "貸方" }}，需人手覆核{% endif %}
+      <span title="{{ slot.canonical_zh }}">{{ slot.display_name or slot.canonical_zh }}</span> · {{ slot.display }} · {{ slot.mapping_status }}{% if slot.mapping_status != "approved" %}（未核准候選）{% endif %} · row_type {{ slot.row_type or "—" }}
+      {% if slot.net %} · 借貸淨額（較大一方減去較小一方）{% endif %}
+      {% if slot.zero_counterpart %} · 對邊為 0.00，淨額等於有金額的一邊，需人手覆核{% endif %}
       {% if slot.statement_id %}<a href="/statements/{{ slot.statement_id }}{% if slot.statement_row_id %}#{{ slot.statement_row_id }}{% endif %}">報表行</a>{% endif %}
     </li>
     {% endfor %}
@@ -112,8 +113,8 @@
 
 <section class="chart-panel">
   <div class="panel-head">
-    <h2>{% if model.trend.mode == "trend" %}三期趨勢{% elif model.trend.mode == "observation" %}單期觀察{% else %}期間觀察{% endif %} · {{ model.selected_entity_name or "未選機構" }}</h2>
-    <p class="meta">{{ model.item_zh or model.item_key or "未選候選" }}。{% if model.trend.mode == "observation" %}只有一個有效日期，不畫成趨勢。{% endif %}{% if model.trend.is_trend %} Y 軸按本組數值範圍放大，只供核對，不代表增長率。{% endif %}缺季斷線，不補 0。</p>
+    <h2>{% if model.trend.mode == "trend" %}多期觀察{% elif model.trend.mode == "observation" %}單期觀察{% else %}期間觀察{% endif %} · {{ model.selected_entity_name or "未選機構" }}</h2>
+    <p class="meta">{{ model.item_zh or model.item_key or "未選候選" }}。{% if model.trend.mode == "observation" %}只有一個有效日期，不畫成趨勢。{% endif %}{% if model.trend.is_trend %} Y 軸按本組數值範圍放大，只供核對，不代表增長率。{% endif %}缺期斷線，不補 0。</p>
   </div>
   {% if model.trend.drawn %}
   {{ model.trend.svg|safe }}

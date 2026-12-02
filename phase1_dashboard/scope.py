@@ -16,7 +16,33 @@ class BucketSpec(TypedDict):
     names: tuple[str, ...]
 
 
+# Historical quarter-ends kept for older fixtures and docs. The running
+# dashboard does not use this tuple as its comparison window: it plots every
+# settlement date present for the adopted-name list in the open database.
 COMPARISON_DATES: tuple[str, ...] = ("2026-03-31", "2026-06-30", "2026-09-30")
+
+# Axis labels only. Drill-down and title attributes keep canonical_zh.
+DISPLAY_NAMES: dict[str, str] = {
+    "中國銀行(澳門)股份有限公司": "中銀澳門",
+    "中國工商銀行(澳門)股份有限公司": "工銀澳門",
+    "大豐銀行股份有限公司": "大豐",
+    "大西洋銀行股份有限公司": "大西洋",
+    "澳門國際銀行股份有限公司": "國際銀行",
+    "澳門商業銀行股份有限公司": "商業銀行",
+    "華僑銀行(澳門)股份有限公司": "華僑澳門",
+    "立橋銀行股份有限公司": "立橋",
+    "中國工商銀行(澳門)股份有限公司(集團)": "工銀集團",
+    "中國工商銀行股份有限公司澳門分行": "工銀分行",
+    "中國銀行股份有限公司澳門分行": "中銀分行",
+    "中國建設銀行澳門分行": "建行分行",
+    "中國農業銀行股份有限公司澳門分行": "農行分行",
+    "香港上海滙豐銀行有限公司澳門分行": "滙豐分行",
+    "恒生銀行有限公司澳門分行": "恒生分行",
+}
+
+BNU_CANONICAL = "大西洋銀行股份有限公司"
+LOAN_KEY = "user:放款"
+AMCM_KEY = "user:AMCM存款"
 
 LEGAL_BANKS: tuple[str, ...] = (
     "中國銀行(澳門)股份有限公司",
@@ -112,8 +138,8 @@ DEPOSIT_PARENT_WARNING = (
 )
 
 PAGE_WARNINGS: tuple[str, ...] = (
-    "可用集只計已 adopted 的報表。窗內但未 adopted 的報表只顯示為覆蓋缺口，不進入可用合計，亦不補數。",
-    "比較窗只限結算日 2026-03-31、2026-06-30、2026-09-30。這不是日曆年 2025，也不是完整最近一年。2025-12-31 不在預設可用集。",
+    "可用集只計已 adopted 的報表。同一結算日未 adopted 的報表只顯示為覆蓋缺口，不進入可用合計，亦不補數。",
+    "結算日由這份資料庫裡已採納名單實際出現的日期決定，不寫死一年或三季。某一日只有少數已採納報表時，可以畫已有的點，但不是 15 家完整比較，也不是完整同比。",
     "同名科目標籤不是自動可比。比較前要看幣別、unit_scale、reporting_scope、entity_type、statement_date 同 mapping method。",
     "mapping_status 的 approved 是 Workbench 標記，不是財務接受。proposed（常見 bilingual_exact／alias_exact）可以對錯，尤其是 OCR 變形標籤。",
     "v_unmapped = 0 只表示幾乎每行都有候選對照，不是已經可以安全對照。",
@@ -144,6 +170,11 @@ NOT_SAFELY_COMPARABLE = (
 )
 
 BALANCE_SHEET = "balance_sheet"
+
+
+def display_name(canonical_zh: str) -> str:
+    """Short Macau name for a chart axis. Official name stays elsewhere."""
+    return DISPLAY_NAMES.get(canonical_zh, canonical_zh)
 
 
 def bucket_for_name(canonical_zh: str) -> str | None:

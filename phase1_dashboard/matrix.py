@@ -4,8 +4,9 @@ This is the grouped-bar view inspired by the scratch notebook pivot: one group
 per entity × candidate item, one bar per statement date. It stays inside the
 Candidate Explorer rules:
 
-* every bar is one adopted balance-sheet row observation; nothing is summed,
-  ranked, or netted from debit minus credit;
+* every bar is one adopted balance-sheet row observation; nothing is summed
+  or ranked. When both amount sides are present, the bar is the working net
+  (larger side minus smaller side), and the chart says so;
 * a missing point stays a gap, never 0;
 * the full comparison signature must match across every drawn point;
 * groups keep the perimeter-list order, not amount order;
@@ -34,8 +35,8 @@ from phase1_dashboard.charts import (
     _side_label,
     chart_slot,
 )
-from phase1_dashboard.present import ScopeError, build_coverage
-from phase1_dashboard.scope import BUCKETS, COMPARISON_DATES, bucket_by_id
+from phase1_dashboard.present import ScopeError, build_coverage, discover_statement_dates
+from phase1_dashboard.scope import BUCKETS, bucket_by_id
 
 MAX_ENTITIES = 8
 MAX_ITEMS = 6
@@ -110,17 +111,18 @@ def _resolve_items(
     return selected, ignored
 
 
-def _resolve_dates(requested: list[str] | None) -> list[str]:
+def _resolve_dates(requested: list[str] | None, window: tuple[str, ...]) -> list[str]:
     if requested is None:
-        return list(COMPARISON_DATES)
+        return list(window)
     wanted = set(_dedupe(requested))
-    unknown = sorted(wanted - set(COMPARISON_DATES))
+    unknown = sorted(wanted - set(window))
     if unknown:
+        known = "、".join(window) if window else "（已採納名單裡未見結算日）"
         raise ScopeError(
-            "比較日必須是 2026-03-31、2026-06-30 或 2026-09-30。"
+            f"結算日不在這份資料庫已出現的日期：{known}。"
             f"不認識：{'、'.join(unknown)}。"
         )
-    return [date for date in COMPARISON_DATES if date in wanted]
+    return [date for date in window if date in wanted]
 
 
 def build_matrix_view(
@@ -142,7 +144,8 @@ def build_matrix_view(
         raise ScopeError(
             "圖表只可以選擇一個分組：本地法人、關聯報表，或外地銀行分行。"
         )
-    dates = _resolve_dates(statement_dates)
+    window = discover_statement_dates(statements)
+    dates = _resolve_dates(statement_dates, window)
     coverage = coverage or build_coverage(
         entities=entities,
         statements=statements,
@@ -154,7 +157,6 @@ def build_matrix_view(
     catalogue = _item_catalogue(
         _bucket_balance_rows(bucket_entities, rows_by_statement)
     )
-    window = tuple(COMPARISON_DATES)
     chartable = {
         key: _chartable_on(bucket_entities, rows_by_statement, key, window)
         for key in catalogue
@@ -168,7 +170,7 @@ def build_matrix_view(
             "canonical_zh": entity["canonical_zh"],
             "available_periods": sum(
                 1
-                for date in COMPARISON_DATES
+                for date in window
                 if entity["periods"][date]["kind"] == "usable"
             ),
         }
@@ -298,7 +300,8 @@ def build_matrix_view(
         "bucket_title": bucket["title"],
         "bucket_rule": bucket["rule"],
         "buckets": [{"id": item["id"], "title": item["title"]} for item in BUCKETS],
-        "window": list(COMPARISON_DATES),
+        "window": list(window),
+        "date_notes": list(coverage.get("date_notes") or []),
         "selected_dates": dates,
         "selected_entities": [
             entity["entity_id"] for entity in selected_entities

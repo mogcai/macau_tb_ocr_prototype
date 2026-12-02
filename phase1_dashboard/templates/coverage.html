@@ -38,6 +38,15 @@
   </article>
 </section>
 
+<section class="panel">
+  <h2>已發現的結算日</h2>
+  <ul>
+    {% for note in model.date_notes %}
+    <li>{{ note.note }}</li>
+    {% endfor %}
+  </ul>
+</section>
+
 <section class="warning">
   <h2>使用時要看見的限制</h2>
   <ul>

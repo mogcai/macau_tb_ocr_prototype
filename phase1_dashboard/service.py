@@ -19,6 +19,7 @@ from phase1_dashboard.present import (
     is_usable_statement,
 )
 from phase1_dashboard.scope import PAGE_WARNINGS
+from phase1_dashboard.working import build_batch_view
 
 
 def load_scope(connection: sqlite3.Connection) -> dict[str, Any]:
@@ -100,6 +101,26 @@ def indicators(connection: sqlite3.Connection) -> dict[str, Any]:
         publication_total=publications["total"],
         approved_rows=coverage_model["mapping"]["approved"],
         proposed_rows=coverage_model["mapping"]["proposed"],
+    )
+    model["page_warnings"] = list(PAGE_WARNINGS)
+    return model
+
+
+def batch_home(
+    connection: sqlite3.Connection,
+    *,
+    bucket_id: str | None,
+    statement_date: str | None,
+    entity_id: str | None,
+) -> dict[str, Any]:
+    scope = load_scope(connection)
+    coverage_model = build_coverage(**scope)
+    model = build_batch_view(
+        bucket_id=bucket_id,
+        statement_date=statement_date,
+        entity_id=entity_id or None,
+        coverage=coverage_model,
+        **scope,
     )
     model["page_warnings"] = list(PAGE_WARNINGS)
     return model

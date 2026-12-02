@@ -108,21 +108,24 @@ def create_app(db_path: Path | str) -> FastAPI:
         }
 
     def render(request: Request, name: str, **extra: Any):
-        return TEMPLATES.TemplateResponse(
-            request, name, {**common(), **extra}
-        )
+        context = {**common(), **extra}
+        model = extra.get("model")
+        if isinstance(model, dict) and model.get("window"):
+            context["window"] = model["window"]
+        return TEMPLATES.TemplateResponse(request, name, context)
 
     @app.get("/health")
     def health() -> dict[str, Any]:
         with open_readonly(app.state.db_path) as connection:
             connection.execute("SELECT 1 FROM reporting_entities LIMIT 1").fetchall()
+            window = service.coverage(connection)["window"]
         return {
             "ok": True,
             "read_only": True,
             "authentication": False,
             "host_policy": "127.0.0.1",
             "v5": False,
-            "window": list(COMPARISON_DATES),
+            "window": window,
             "amounts_are_financially_verified": False,
         }
 
@@ -165,6 +168,22 @@ def create_app(db_path: Path | str) -> FastAPI:
                 signed=signed,
             )
         return render(request, "matrix.html", model=model)
+
+    @app.get("/batch")
+    def batch_page(
+        request: Request,
+        bucket: str | None = None,
+        statement_date: str | None = None,
+        entity_id: str | None = None,
+    ):
+        with open_readonly(app.state.db_path) as connection:
+            model = service.batch_home(
+                connection,
+                bucket_id=bucket,
+                statement_date=statement_date,
+                entity_id=entity_id,
+            )
+        return render(request, "batch.html", model=model)
 
     @app.get("/coverage")
     def coverage_page(request: Request):
@@ -252,7 +271,7 @@ def create_app(db_path: Path | str) -> FastAPI:
     def compare_page(
         request: Request,
         bucket: str = "legal",
-        statement_date: str = COMPARISON_DATES[1],
+        statement_date: str | None = None,
         item_key: str | None = None,
         display: str = "amount",
     ):

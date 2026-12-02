@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+{% block title %}首批 · 工作定義圖表{% endblock %}
+{% block content %}
+<section class="overview-head">
+  <div>
+    <h2>首批工作定義 <span class="pill pill-preview">不是金管局官方比率</span></h2>
+    <p class="lead">已採納覆蓋、單家單期科目、以及分桶的放款存量、客戶存款結構、工作定義存貸比。mapping 多數仍是 proposed，不是財務核准。不排名，不加總，不換算單位或幣別。</p>
+  </div>
+  <form class="filters" method="get" action="/batch">
+    <label>機構分組
+      <select name="bucket">
+        {% for bucket in model.buckets %}
+        <option value="{{ bucket.id }}" {% if model.bucket == bucket.id %}selected{% endif %}>{{ bucket.title }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>結算日
+      <select name="statement_date">
+        {% for date in model.window %}
+        <option value="{{ date }}" {% if model.statement_date == date %}selected{% endif %}>{{ date }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>瀏覽機構
+      <select name="entity_id">
+        {% for entity in model.entities %}
+        <option value="{{ entity.entity_id }}" {% if model.selected_entity_id == entity.entity_id %}selected{% endif %} title="{{ entity.canonical_zh }}">{{ entity.display_name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit">更新</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>已發現的結算日</h2>
+  <p class="meta">日期來自這份資料庫，沒有寫死一年或三季。點可以畫，稀疏的日期不是 15 家完整比較。</p>
+  <ul>
+    {% for note in model.date_notes %}
+    <li>{{ note.note }}</li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="panel">
+  <h2>三組分開</h2>
+  <p class="rule">{{ model.bucket_title }}。{{ model.bucket_rule }} 本軸只有這一組，不與其他組混排或相加。工銀法人與工銀集團不在同一軸。</p>
+  <p class="meta">
+    {% for bucket in model.buckets %}
+    <a href="/batch?bucket={{ bucket.id }}{% if model.statement_date %}&statement_date={{ model.statement_date }}{% endif %}">{{ bucket.title }}</a>{% if not loop.last %} · {% endif %}
+    {% endfor %}
+  </p>
+</section>
+
+<section class="panel">
+  <h2>覆蓋與缺期</h2>
+  <p class="meta"><a href="/coverage">打開完整覆蓋板</a>。缺格是缺口，不是 0。</p>
+  <div class="scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>機構</th>
+          {% for date in model.window %}
+          <th>{{ date }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for entity in model.coverage.buckets if entity.id == model.bucket %}
+        {% for row in entity.entities %}
+        <tr>
+          <td title="{{ row.canonical_zh }}">
+            {% if row.entity_id %}
+            <a href="/entities/{{ row.entity_id }}{% if model.statement_date %}?date={{ model.statement_date }}{% endif %}">{{ row.canonical_zh }}</a>
+            {% else %}{{ row.canonical_zh }}{% endif %}
+          </td>
+          {% for date in model.window %}
+          <td>{{ "已採納" if row.periods[date].kind == "usable" else "缺口" }}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="chart-panel">
+  <h2>放款存量 · 工作定義</h2>
+  <p class="meta">取 user:放款。{{ model.statement_date }} · {{ model.bucket_title }}。不是官方放款，不是淨放款，不是排名。</p>
+  {% if model.loan_svg %}
+  {{ model.loan_svg|safe }}
+  {% else %}
+  <p class="empty-chart">這一組這個結算日沒有可畫的放款。</p>
+  {% endif %}
+  <ul>
+    {% for slot in model.loans %}
+    <li>
+      <span title="{{ slot.canonical_zh }}">{{ slot.display_name }}</span>
+      {% if slot.included %}
+      · {{ slot.display }}{% if slot.net %} · 借貸淨額（較大一方減去較小一方）{% endif %}
+      {% if slot.mapping_status %} · {{ slot.mapping_status }}{% endif %}
+      {% else %}
+      · 缺口 · {{ slot.reason }}
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="chart-panel">
+  <h2>客戶存款結構 · 工作定義</h2>
+  <p class="meta">活期、定期、通知、公共機構。不含 user:AMCM存款。{{ model.statement_date }} · {{ model.bucket_title }}。</p>
+  {% if model.deposit_svg %}
+  {{ model.deposit_svg|safe }}
+  {% else %}
+  <p class="empty-chart">這一組這個結算日沒有分量齊全的客戶存款。</p>
+  {% endif %}
+  <p class="note">{{ model.footnotes[0] }}</p>
+  <ul>
+    {% for slot in model.deposits %}
+    <li>
+      <span title="{{ slot.canonical_zh }}">{{ slot.display_name }}</span>
+      {% if slot.included %}
+      · 工作定義合計 {{ slot.minor }}
+      {% if slot.notice_blank_as_zero %} · 通知空白已按工作規則作 0{% endif %}
+      {% if slot.net %} · 借貸淨額{% endif %}
+      {% if slot.amcm_present %} · 見有 AMCM 存款，未計入{% endif %}
+      {% else %}
+      · 未完成 · {{ slot.reason }}
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="chart-panel">
+  <h2>工作定義存貸比</h2>
+  <p class="meta">放款工作定義 ÷ 客戶存款工作定義。只在兩端都完整時計算。不是金管局官方存貸比，沒有行業平均。</p>
+  {% if model.ratio_svg %}
+  {{ model.ratio_svg|safe }}
+  {% else %}
+  <p class="empty-chart">沒有同時具備放款和完整客戶存款的機構。</p>
+  {% endif %}
+  <ul>
+    {% for slot in model.ratios %}
+    <li>
+      <span title="{{ slot.canonical_zh }}">{{ slot.display_name }}</span>
+      {% if slot.included %}
+      · {{ slot.display }}{% if slot.notice_blank_as_zero %} · 分母用了通知空白作 0{% endif %}
+      {% if slot.net %} · 含借貸淨額{% endif %}
+      {% else %}
+      · 未計算 · {{ slot.reason }}
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="panel">
+  <h2>單家單期科目</h2>
+  {% if model.selected_entity_id %}
+  <p>
+    <a href="/entities/{{ model.selected_entity_id }}?date={{ model.statement_date }}">
+      瀏覽 {{ model.selected_entity_name }} · {{ model.statement_date }}
+    </a>
+  </p>
+  {% else %}
+  <p class="meta">這一組沒有可瀏覽的機構。</p>
+  {% endif %}
+  <ul>
+    {% for note in model.footnotes %}
+    <li>{{ note }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

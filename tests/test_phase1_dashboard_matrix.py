@@ -497,8 +497,14 @@ class MatrixPageTests(unittest.TestCase):
             "/api/matrix",
             params={"bucket": "legal", "statement_date": "2025-12-31"},
         )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("2026-03-31", response.json()["error"])
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("2025-12-31", response.json()["selected_dates"])
+        unknown = self.client.get(
+            "/api/matrix",
+            params={"bucket": "legal", "statement_date": "1999-01-01"},
+        )
+        self.assertEqual(unknown.status_code, 400)
+        self.assertIn("1999-01-01", unknown.json()["error"])
 
     def test_loopback_host_policy_applies(self) -> None:
         response = self.client.get("/matrix", headers={"Host": "evil.example"})

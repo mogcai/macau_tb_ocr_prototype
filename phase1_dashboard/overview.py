@@ -8,30 +8,31 @@ from __future__ import annotations
 
 from typing import Any
 
-from phase1_dashboard.scope import COMPARISON_DATES, empty_mapping_counts
+from phase1_dashboard.scope import empty_mapping_counts
 
 
 def build_bank_directory(coverage: dict[str, Any]) -> dict[str, Any]:
-    """One row per adopted-perimeter entity, with data status per quarter."""
+    """One row per adopted-perimeter entity, with data status per discovered date."""
     buckets: list[dict[str, Any]] = []
     total_mapping = empty_mapping_counts()
     total_rows = 0
     total_statements = 0
+    dates = tuple(coverage["window"])
     for bucket in coverage["buckets"]:
         rows: list[dict[str, Any]] = []
         for entity in bucket["entities"]:
             usable_dates = [
-                date for date in COMPARISON_DATES
+                date for date in dates
                 if entity["periods"][date]["kind"] == "usable"
             ]
             gap_dates = [
-                date for date in COMPARISON_DATES
+                date for date in dates
                 if entity["periods"][date]["kind"] == "gap"
             ]
             not_adopted: list[dict[str, Any]] = []
             mapping = empty_mapping_counts()
             statement_count = 0
-            for date in COMPARISON_DATES:
+            for date in dates:
                 cell = entity["periods"][date]
                 if cell["kind"] != "usable":
                     continue
@@ -95,5 +96,6 @@ def build_bank_directory(coverage: dict[str, Any]) -> dict[str, Any]:
                 100.0 * total_mapping["approved"] / total_rows if total_rows else None
             ),
         },
-        "window": list(COMPARISON_DATES),
+        "window": list(dates),
+        "date_notes": list(coverage.get("date_notes") or []),
     }

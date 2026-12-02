@@ -277,9 +277,10 @@ class ChartSlotTests(unittest.TestCase):
                 statement_id=statement["statement_id"],
             )
         ])
-        self.assertEqual(two_non_zero["status"], "amount_side")
-        self.assertIsNone(two_non_zero["point"])
-        self.assertIn("非零", two_non_zero["reason"])
+        self.assertEqual(two_non_zero["status"], "chart")
+        self.assertEqual(two_non_zero["point"]["side"], "debit")
+        self.assertEqual(two_non_zero["point"]["minor"], 50)
+        self.assertTrue(two_non_zero["point"]["net"])
 
         two_zero = slot([
             _row(
@@ -287,9 +288,10 @@ class ChartSlotTests(unittest.TestCase):
                 statement_id=statement["statement_id"],
             )
         ])
-        self.assertEqual(two_zero["status"], "amount_side")
-        self.assertIsNone(two_zero["point"])
-        self.assertIn("都是 0.00", two_zero["reason"])
+        self.assertEqual(two_zero["status"], "chart")
+        self.assertEqual(two_zero["point"]["side"], "net")
+        self.assertEqual(two_zero["point"]["minor"], 0)
+        self.assertTrue(two_zero["point"]["net"])
 
 
 class ChartViewTests(unittest.TestCase):
@@ -415,6 +417,7 @@ class ChartViewTests(unittest.TestCase):
         view = self._view(
             {
                 (name, "2026-03-31"): {"minor": 10},
+                (LEGAL_BANKS[1], "2026-06-30"): {"minor": 1},
                 (name, "2026-09-30"): {"minor": 30},
             },
             bucket_id="legal",
