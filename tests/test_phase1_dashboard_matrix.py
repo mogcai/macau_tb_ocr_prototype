@@ -164,6 +164,45 @@ def _view(
 
 
 class MatrixRulesTests(unittest.TestCase):
+    def test_two_sided_net_is_labelled_and_one_sided_is_not(self) -> None:
+        name = LEGAL_BANKS[0]
+        date = "2026-06-30"
+        view = _view(
+            [name],
+            (date,),
+            {
+                (name, date): [
+                    _row(
+                        "user:放款",
+                        500,
+                        statement_id="s0-2026-06-30",
+                        row_id="net",
+                        credit_minor=100,
+                        credit_state="amount",
+                    ),
+                    _row(
+                        "user:現金",
+                        400,
+                        statement_id="s0-2026-06-30",
+                        row_id="plain",
+                    ),
+                ]
+            },
+            item_keys=["user:放款", "user:現金"],
+        )
+        self.assertTrue(view["drawn"])
+        self.assertEqual(view["svg"].count("借貸淨額"), 1)
+        self.assertIn('data-net="1"', view["svg"])
+        self.assertIn('data-net="0"', view["svg"])
+        net = next(slot for slot in view["slots"] if slot["item_key"] == "user:放款")
+        plain = next(slot for slot in view["slots"] if slot["item_key"] == "user:現金")
+        self.assertTrue(net["net"])
+        self.assertEqual(net["display"], "4.00")
+        self.assertFalse(plain["net"])
+        self.assertEqual(plain["display"], "4.00")
+
+
+class MatrixSelectionTests(unittest.TestCase):
     def test_multi_entity_item_and_date_selection_draws_grouped_bars(self) -> None:
         names = list(LEGAL_BANKS[:2])
         dates = ("2026-06-30", "2026-09-30")

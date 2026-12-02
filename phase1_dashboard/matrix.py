@@ -343,7 +343,7 @@ def build_matrix_view(
             "分組順序依機構名單及候選排序，不是按金額。"
             "同一機構、同一候選、同一結算日如有兩行同候選，標為缺口，不相加。"
             "借貸其中一邊剛好 0.00 時，按 0 對邊規則選非零一邊，該點標示需人手覆核。"
-            "本頁沒有把借方減貸方，也沒有套用 unit_scale。"
+            "兩邊都有金額時，這一點是借貸淨額，並在追溯表寫明；沒有套用 unit_scale。"
             + (
                 " 貸方 × -1 只改變圖上正負號，不是借貸相減，也不是合計。"
                 if signed
@@ -378,6 +378,7 @@ def _trace_slot(group: dict[str, Any], date: str) -> dict[str, Any]:
         "mapping_status": point.get("mapping_status") if point else None,
         "row_type": point.get("row_type") if point else None,
         "side": point.get("side") if point else None,
+        "net": bool(point.get("net")) if point else False,
         "zero_counterpart": bool(point.get("zero_counterpart")) if point else False,
         "statement_id": point.get("statement_id") if point else None,
         "statement_row_id": point.get("statement_row_id") if point else None,
@@ -397,7 +398,7 @@ def _caption(
         f"{bucket_title} · {len(entities)} 間機構 × {len(items)} 個候選 × "
         f"{len(dates)} 個結算日。每條柱是一份已採納資產負債表內、"
         "恰好一個現行候選的一行觀察，不是已核定金融指標，也不是財務核實。"
-        "沒有合計、沒有排名，亦沒有把借方減貸方；缺口不是 0。"
+        "沒有合計、沒有排名。兩邊都有金額時，柱是工作定義借貸淨額，提示會寫明；缺口不是 0。"
     )
     if signed:
         text += (
@@ -577,8 +578,10 @@ def _matrix_svg(
                 f'height="{rect_h}" rx="2" class="{style}" '
                 f'data-date="{_esc(date)}" data-minor="{point["minor"]}" '
                 f'data-display="{_esc(point["display"])}" '
+                f'data-net="{1 if point.get("net") else 0}" '
                 f'data-row-type="{_esc(point.get("row_type"))}">'
-                f'<title>{_esc(date)} · {_esc(point["display"])} · '
+                f'<title>{_esc(date)} · {_esc(point["display"])}'
+                f'{" · 借貸淨額" if point.get("net") else ""} · '
                 f'{_esc(point.get("mapping_status"))} · row_type '
                 f'{_esc(point.get("row_type") or "—")}'
                 f'{" · 對邊 0.00" if point.get("zero_counterpart") else ""}'

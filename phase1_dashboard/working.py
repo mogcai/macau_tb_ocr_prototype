@@ -36,6 +36,7 @@ from phase1_dashboard.present import (
 from phase1_dashboard.scope import (
     ADOPTED_NAMES,
     AMCM_KEY,
+    BALANCE_SHEET,
     BNU_CANONICAL,
     BUCKETS,
     LOAN_KEY,
@@ -64,6 +65,11 @@ DEPOSIT_COMPONENTS: tuple[tuple[str, str, str], ...] = (
     ("notice", "通知", "user:通知存款"),
     ("public", "公共機構", "user:公共機構存款"),
 )
+
+
+def _as_component(piece: dict[str, Any], label: str) -> dict[str, Any]:
+    shown = {key: value for key, value in piece.items() if key != "pieces"}
+    return {**piece, "label": label, "pieces": [shown]}
 
 
 def _child(parent: str, currency: str) -> str:
@@ -97,13 +103,40 @@ def _credit_stock(row: dict[str, Any]) -> tuple[int, bool] | None:
     return 0, net
 
 
-def _decimal_places(row: dict[str, Any] | None, fallback: int | None) -> int | None:
+def _decimal_places(row: dict[str, Any] | None) -> int | None:
+    """Valid statement decimal places, or None when the row does not record them.
+
+    NULL is not a number of places and is not treated as 2.
+    """
     if row is None:
-        return fallback
+        return None
     value = row.get("amount_decimal_places")
     if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 6:
         return value
     return None
+
+
+def _provenance(row: dict[str, Any] | None, item_key: str) -> dict[str, Any]:
+    return {
+        "item_key": item_key,
+        "mapping_status": None if row is None else row.get("mapping_status"),
+        "source_label": item_key if row is None else (row.get("label") or item_key),
+    }
+
+
+def _missing_places(row: dict[str, Any], item_key: str) -> dict[str, Any]:
+    return {
+        "status": "incomplete",
+        "reason": (
+            f"{item_key} 的 amount_decimal_places 未記載。"
+            "沒有當成 2，也沒有計入客戶存款合計或存貸比。"
+        ),
+        "minor": None,
+        "decimal_places": None,
+        "net": False,
+        "blank_as_zero": False,
+        **_provenance(row, item_key),
+    }
 
 
 def _piece(rows: list[dict[str, Any]], item_key: str) -> dict[str, Any]:
@@ -122,50 +155,85 @@ def _piece(rows: list[dict[str, Any]], item_key: str) -> dict[str, Any]:
         }
     row = matched[0] if matched else None
     if row is None:
-        return {"status": "missing", "reason": f"沒有 {item_key}。這不是 0。"}
+        return {
+            "status": "missing",
+            "reason": f"沒有 {item_key}。這不是 0。",
+            "minor": None,
+            "decimal_places": None,
+            **_provenance(None, item_key),
+        }
+    places = _decimal_places(row)
     stock = _credit_stock(row)
     if stock is None:
         if both_sides_blank(row) and not is_parent_item(row):
+            if places is None:
+                return _missing_places(row, item_key)
             return {
                 "status": "amount",
                 "minor": 0,
                 "net": False,
                 "blank_as_zero": True,
-                "decimal_places": _decimal_places(row, None),
+                "decimal_places": places,
+                **_provenance(row, item_key),
             }
         if is_parent_item(row) and both_sides_blank(row):
             return {
                 "status": "missing",
                 "reason": f"{item_key} 是父項，空白不當 0。",
+                "minor": None,
+                "decimal_places": places,
+                **_provenance(row, item_key),
             }
-        return {"status": "missing", "reason": f"{item_key} 沒有可用金額。這不是 0。"}
+        return {
+            "status": "missing",
+            "reason": f"{item_key} 沒有可用金額。這不是 0。",
+            "minor": None,
+            "decimal_places": places,
+            **_provenance(row, item_key),
+        }
+    if places is None:
+        return _missing_places(row, item_key)
     minor, net = stock
     return {
         "status": "amount",
         "minor": minor,
         "net": net,
         "blank_as_zero": False,
-        "decimal_places": _decimal_places(row, None),
+        "decimal_places": places,
+        **_provenance(row, item_key),
     }
 
 
 def _combine(pieces: list[dict[str, Any]], *, label: str) -> dict[str, Any]:
+    base = {"label": label, "pieces": pieces}
     if any(piece["status"] == "incomplete" for piece in pieces):
         reason = next(piece["reason"] for piece in pieces if piece["status"] == "incomplete")
-        return {"status": "incomplete", "reason": reason, "label": label}
+        return {"status": "incomplete", "reason": reason, "minor": None, **base}
     if any(piece["status"] == "missing" for piece in pieces):
         reason = next(piece["reason"] for piece in pieces if piece["status"] == "missing")
-        return {"status": "incomplete", "reason": reason, "label": label}
+        return {"status": "incomplete", "reason": reason, "minor": None, **base}
+    places = [piece.get("decimal_places") for piece in pieces]
+    if any(place is None for place in places) or len(set(places)) != 1:
+        return {
+            "status": "incomplete",
+            "reason": f"{label} 的 amount_decimal_places 缺失或不一致。沒有相加。",
+            "minor": None,
+            **base,
+        }
+    if any(int(piece["minor"]) < 0 for piece in pieces):
+        return {
+            "status": "incomplete",
+            "reason": f"{label} 有負數分量。沒有畫成堆疊，以免比例失真。",
+            "minor": None,
+            **base,
+        }
     return {
         "status": "amount",
-        "label": label,
         "minor": sum(int(piece["minor"]) for piece in pieces),
         "net": any(piece.get("net") for piece in pieces),
         "blank_as_zero": any(piece.get("blank_as_zero") for piece in pieces),
-        "decimal_places": next(
-            (piece["decimal_places"] for piece in pieces if piece.get("decimal_places") is not None),
-            None,
-        ),
+        "decimal_places": places[0],
+        **base,
     }
 
 
@@ -189,7 +257,7 @@ def deposit_component(
     mop_rows = _exact_rows(rows, mop_key)
     fx_rows = _exact_rows(rows, fx_key)
     if parent_key == "user:公共機構存款" and not mop_rows and not fx_rows:
-        return _piece(rows, parent_key) | {"label": label}
+        return _as_component(_piece(rows, parent_key), label)
     if canonical_zh == BNU_CANONICAL:
         if len(parent) == 1 and _usable_row(parent[0]) and _credit_stock(parent[0]) is not None:
             if mop_rows and any(
@@ -206,7 +274,7 @@ def deposit_component(
             label=label,
         )
     if not mop_rows and not fx_rows:
-        return _piece(rows, parent_key) | {"label": label}
+        return _as_component(_piece(rows, parent_key), label)
     # A present child, even a blank one, means the ordinary child layout.
     # Do not fill a blank 澳門元 from the parent or from the 外幣 sibling.
     return _combine(
@@ -232,34 +300,52 @@ def customer_deposits(
         for row in rows
         for key in candidate_keys(row)
     )
+    shared = {
+        "components": components,
+        "minor": None,
+        "display": None,
+        "decimal_places": None,
+        "amcm_excluded": True,
+        "amcm_present": amcm_present,
+        "blank_as_zero": any(item.get("blank_as_zero") for item in components),
+        "net": any(item.get("net") for item in components),
+    }
     if any(item["status"] != "amount" for item in components):
         incomplete = next(item for item in components if item["status"] != "amount")
         return {
             "status": "incomplete",
             "reason": incomplete.get("reason") or "客戶存款分量未齊。這不是 0。",
-            "components": components,
-            "minor": None,
-            "amcm_excluded": True,
-            "amcm_present": amcm_present,
-            "blank_as_zero": any(item.get("blank_as_zero") for item in components),
-            "net": any(item.get("net") for item in components),
+            **shared,
         }
-    places = {
-        item["decimal_places"]
-        for item in components
-        if item.get("decimal_places") is not None
-    }
+    places = [item.get("decimal_places") for item in components]
+    if any(place is None for place in places) or len(set(places)) != 1:
+        return {
+            "status": "incomplete",
+            "reason": (
+                "存款分量的 amount_decimal_places 缺失或不一致。"
+                "沒有相加，也沒有把 raw minor 當成金額，存貸比未計算。"
+            ),
+            **shared,
+        }
+    if any(int(item["minor"]) < 0 for item in components):
+        return {
+            "status": "incomplete",
+            "reason": "客戶存款有負數分量。沒有畫成堆疊，以免比例失真，存貸比未計算。",
+            **shared,
+        }
+    places_used = places[0]
+    total = sum(int(item["minor"]) for item in components)
     return {
         "status": "amount",
         "reason": None,
+        "minor": total,
+        "display": _display_amount(total, places_used),
+        "decimal_places": places_used,
         "components": components,
-        "minor": sum(int(item["minor"]) for item in components),
-        "decimal_places": next(iter(places)) if len(places) == 1 else None,
-        "mixed_decimal_places": len(places) > 1,
         "amcm_excluded": True,
         "amcm_present": amcm_present,
-        "blank_as_zero": any(item.get("blank_as_zero") for item in components),
-        "net": any(item.get("net") for item in components),
+        "blank_as_zero": shared["blank_as_zero"],
+        "net": shared["net"],
     }
 
 
@@ -276,23 +362,37 @@ def _loan_point(cell: dict[str, Any], rows_by_statement: dict[str, list[dict[str
         }
     point = slot["point"]
     side = point["side"]
+    places = point.get("amount_decimal_places")
+    if not isinstance(places, int) or isinstance(places, bool):
+        return {
+            "status": "decimal_places",
+            "reason": "放款的 amount_decimal_places 未記載。沒有畫成金額，也沒有計算存貸比。",
+            "minor": None,
+            "net": False,
+            "side": side,
+            "display": None,
+        }
     minor = int(point["minor"])
-    # Debit-normal stock: debit minus credit. A working-zero blank is 0.
+    # Debit-normal stock: debit minus credit. A credit-side balance stays negative.
     if point.get("blank_as_zero"):
         signed = 0
+    elif side == "debit":
+        signed = minor
+    elif side == "credit":
+        signed = -minor
     else:
-        signed = minor if side == "debit" else (0 if side == "net" else -minor)
+        signed = 0
     return {
         "status": "chart",
         "reason": None,
         "minor": signed,
         "display_minor": minor,
-        "display": point["display"],
+        "display": _display_amount(signed, places),
         "net": bool(point.get("net")),
         "blank_as_zero": bool(point.get("blank_as_zero")),
         "side": side,
         "mapping_status": point.get("mapping_status"),
-        "decimal_places": point.get("amount_decimal_places"),
+        "decimal_places": places,
     }
 
 
@@ -305,6 +405,27 @@ def _gap_slot(entity: dict[str, Any], reason: str) -> dict[str, Any]:
         "reason": reason,
         "minor": None,
     }
+
+
+def _latest_adopted_balance_date(
+    statements: list[dict[str, Any]], window: tuple[str, ...]
+) -> str:
+    """Most recent date that has an adopted balance sheet, not merely any row.
+
+    ``window[-1]`` can be a date that only has an unadopted statement.
+    """
+    dates = sorted({
+        statement["statement_date"]
+        for statement in statements
+        if statement.get("statement_date") in window
+        and statement.get("canonical_zh") in ADOPTED_NAMES
+        and statement.get("statement_type") == BALANCE_SHEET
+        and statement.get("statement_status") == "active"
+        and statement.get("adopted_statement_extraction_id")
+    })
+    if dates:
+        return dates[-1]
+    return window[-1] if window else ""
 
 
 def build_batch_view(
@@ -332,7 +453,7 @@ def build_batch_view(
         known = "、".join(window) if window else "（已採納名單裡未見結算日）"
         raise ScopeError(f"結算日不在這份資料庫已出現的日期：{known}。不認識：{statement_date}。")
     if statement_date is None:
-        statement_date = window[-1] if window else ""
+        statement_date = _latest_adopted_balance_date(statements, window)
     bucket_model = next(item for item in coverage["buckets"] if item["id"] == bucket_id)
     bucket_entities = [
         entity for entity in bucket_model["entities"] if not entity.get("merged")
@@ -381,12 +502,9 @@ def build_batch_view(
             "canonical_zh": entity["canonical_zh"],
             "display_name": display_name(entity["canonical_zh"]),
             "entity_id": entity.get("entity_id"),
-            "included": deposit["status"] == "amount" and not deposit.get("mixed_decimal_places"),
-            "reason": (
-                "分量的小數位不一致，沒有換算。"
-                if deposit.get("mixed_decimal_places")
-                else deposit["reason"]
-            ),
+            "included": deposit["status"] == "amount",
+            "reason": deposit["reason"],
+            "display": deposit.get("display"),
             "minor": deposit["minor"] if deposit["status"] == "amount" else None,
             "components": deposit["components"],
             "blank_as_zero": deposit.get("blank_as_zero"),
@@ -460,21 +578,29 @@ def build_batch_view(
     }
 
 
+def _signed_decimal(display: str) -> Decimal:
+    return Decimal(str(display).replace(",", ""))
+
+
 def _bars(slots: list[dict[str, Any]], title: str, note: str) -> str | None:
     drawn = [slot for slot in slots if slot.get("included") and slot.get("display")]
     if len(drawn) < 1:
         return None
-    values = [abs(Decimal(str(slot["display"]).replace(",", ""))) for slot in drawn]
-    max_abs = max(values) or Decimal(1)
+    values = [_signed_decimal(slot["display"]) for slot in drawn]
+    low = min([Decimal(0), *values])
+    high = max([Decimal(0), *values])
+    span = high - low or Decimal(1)
     row_h = 36
     label_w = 120
     plot_w = 360
-    width = label_w + plot_w + 120
+    width = label_w + plot_w + 160
     height = 36 + len(slots) * row_h + 28
+    zero_x = label_w + int((Decimal(0) - low) / span * (plot_w - 8))
     parts = [
         f'<svg class="chart-svg" viewBox="0 0 {width} {height}" role="img" '
         f'aria-label="{_esc(title)}">',
-        f'<text x="{label_w}" y="16" class="axis-title">{_esc(title)} · {_esc(note)}</text>',
+        f'<text x="{label_w}" y="16" class="axis-title">{_esc(title)} · {_esc(note)} · 零線</text>',
+        f'<line x1="{zero_x}" y1="22" x2="{zero_x}" y2="{height - 10}" class="axis-line"></line>',
     ]
     for index, slot in enumerate(slots):
         y = 28 + index * row_h
@@ -488,18 +614,21 @@ def _bars(slots: list[dict[str, Any]], title: str, note: str) -> str | None:
                 f'<text x="{label_w}" y="{y + 18}" class="gap-label">缺口</text>'
             )
             continue
-        value = abs(Decimal(str(slot["display"]).replace(",", "")))
-        span = max(int(value / max_abs * (plot_w - 8)), 2)
+        value = _signed_decimal(slot["display"])
+        width_span = max(int(abs(value) / span * (plot_w - 8)), 2) if value != 0 else 2
+        x = zero_x if value >= 0 else zero_x - width_span
         net = " · 借貸淨額" if slot.get("net") else ""
         if slot.get("blank_as_zero"):
             net += " · 空白作 0"
         parts.append(
-            f'<rect x="{label_w}" y="{y + 4}" width="{span}" height="16" class="bar" '
-            f'data-name="{_esc(slot["canonical_zh"])}" data-net="{1 if slot.get("net") else 0}">'
-            f'</rect>'
+            f'<rect x="{x}" y="{y + 4}" width="{width_span}" height="16" class="bar" '
+            f'data-name="{_esc(slot["canonical_zh"])}" data-net="{1 if slot.get("net") else 0}" '
+            f'data-sign="{"neg" if value < 0 else "pos"}"></rect>'
         )
+        text_x = x + width_span + 8 if value >= 0 else x - 8
+        anchor = "start" if value >= 0 else "end"
         parts.append(
-            f'<text x="{label_w + span + 8}" y="{y + 16}" class="bar-value">'
+            f'<text x="{text_x}" y="{y + 16}" text-anchor="{anchor}" class="bar-value">'
             f'{_esc(str(slot["display"]))}{_esc(net)}</text>'
         )
     parts.append("</svg>")
@@ -534,6 +663,11 @@ def _stacked(slots: list[dict[str, Any]]) -> str | None:
                 f'<text x="{label_w}" y="{y + 18}" class="gap-label">分量未齊</text>'
             )
             continue
+        if any(int(component.get("minor") or 0) < 0 for component in slot["components"]):
+            parts.append(
+                f'<text x="{label_w}" y="{y + 18}" class="gap-label">負數分量，未畫堆疊</text>'
+            )
+            continue
         total = Decimal(int(slot["minor"] or 0))
         if total <= 0:
             parts.append(
@@ -543,8 +677,6 @@ def _stacked(slots: list[dict[str, Any]]) -> str | None:
         x = label_w
         for component in slot["components"]:
             minor = Decimal(int(component.get("minor") or 0))
-            if minor < 0:
-                continue
             span = int(minor / total * (plot_w - 8))
             if span <= 0:
                 continue
@@ -559,7 +691,7 @@ def _stacked(slots: list[dict[str, Any]]) -> str | None:
         text = (
             _display_amount(int(slot["minor"]), places)
             if isinstance(places, int)
-            else str(slot["minor"])
+            else ""
         )
         parts.append(
             f'<text x="{label_w + plot_w}" y="{y + 16}" class="bar-value">'
@@ -574,17 +706,21 @@ def _ratio_bars(slots: list[dict[str, Any]]) -> str | None:
     if not drawn:
         return None
     values = [Decimal(slot["display"]) for slot in drawn]
-    max_abs = max((abs(value) for value in values), default=Decimal(1)) or Decimal(1)
+    low = min([Decimal(0), *values])
+    high = max([Decimal(0), *values])
+    span = high - low or Decimal(1)
     row_h = 36
     label_w = 120
     plot_w = 360
-    width = label_w + plot_w + 140
+    width = label_w + plot_w + 160
     height = 36 + len(slots) * row_h + 36
+    zero_x = label_w + int((Decimal(0) - low) / span * (plot_w - 8))
     parts = [
         f'<svg class="chart-svg" viewBox="0 0 {width} {height}" role="img" '
         'aria-label="工作定義存貸比，不是金管局官方比率">',
         f'<text x="{label_w}" y="16" class="axis-title">'
-        "工作定義存貸比 · 放款 ÷ 客戶存款 · 不是金管局官方存貸比</text>",
+        "工作定義存貸比 · 放款 ÷ 客戶存款 · 不是金管局官方存貸比 · 零線</text>",
+        f'<line x1="{zero_x}" y1="22" x2="{zero_x}" y2="{height - 28}" class="axis-line"></line>',
     ]
     for index, slot in enumerate(slots):
         y = 28 + index * row_h
@@ -599,13 +735,17 @@ def _ratio_bars(slots: list[dict[str, Any]]) -> str | None:
             )
             continue
         value = Decimal(slot["display"])
-        span = max(int(abs(value) / max_abs * (plot_w - 8)), 2)
+        width_span = max(int(abs(value) / span * (plot_w - 8)), 2) if value != 0 else 2
+        x = zero_x if value >= 0 else zero_x - width_span
         parts.append(
-            f'<rect x="{label_w}" y="{y + 4}" width="{span}" height="16" class="bar" '
-            f'data-name="{_esc(slot["canonical_zh"])}"></rect>'
+            f'<rect x="{x}" y="{y + 4}" width="{width_span}" height="16" class="bar" '
+            f'data-name="{_esc(slot["canonical_zh"])}" '
+            f'data-sign="{"neg" if value < 0 else "pos"}"></rect>'
         )
+        text_x = x + width_span + 8 if value >= 0 else x - 8
+        anchor = "start" if value >= 0 else "end"
         parts.append(
-            f'<text x="{label_w + span + 8}" y="{y + 16}" class="bar-value">'
+            f'<text x="{text_x}" y="{y + 16}" text-anchor="{anchor}" class="bar-value">'
             f'{_esc(slot["display"])}</text>'
         )
     parts.append(

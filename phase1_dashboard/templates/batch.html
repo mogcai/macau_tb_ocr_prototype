@@ -123,10 +123,21 @@
     <li>
       <span title="{{ slot.canonical_zh }}">{{ slot.display_name }}</span>
       {% if slot.included %}
-      · 工作定義合計 {{ slot.minor }}
+      · 工作定義合計 {{ slot.display }} <span class="meta">minor {{ slot.minor }}</span>
       {% if slot.blank_as_zero %} · 空白按工作規則作 0，不是已核實的零{% endif %}
       {% if slot.net %} · 借貸淨額{% endif %}
       {% if slot.amcm_present %} · 見有 AMCM 存款，未計入{% endif %}
+      <ul>
+        {% for component in slot.components %}
+        <li>{{ component.label }}
+          {% for piece in component.pieces or [] %}
+          · {{ piece.item_key }} · {{ piece.source_label }} · {{ piece.mapping_status or "未記載" }}
+          {% if piece.blank_as_zero %} · 空白作 0{% endif %}
+          {% if piece.net %} · 借貸淨額{% endif %}
+          {% endfor %}
+        </li>
+        {% endfor %}
+      </ul>
       {% else %}
       · 未完成 · {{ slot.reason }}
       {% endif %}

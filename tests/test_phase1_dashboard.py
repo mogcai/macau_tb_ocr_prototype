@@ -1494,6 +1494,7 @@ class BatchWorkingRuleTests(unittest.TestCase):
         parent: bool = False,
         debit_state: str | None = None,
         credit_state: str | None = None,
+        places: int | None = 2,
     ) -> dict:
         if debit_state is None:
             debit_state = "amount" if debit is not None else "blank"
@@ -1523,7 +1524,7 @@ class BatchWorkingRuleTests(unittest.TestCase):
             "currency": "MOP",
             "unit_scale": 1,
             "metadata_compliant": True,
-            "amount_decimal_places": 2,
+            "amount_decimal_places": places,
             "reporting_scope": "bank",
         }
 
@@ -1591,6 +1592,10 @@ class BatchWorkingRuleTests(unittest.TestCase):
         self.assertNotEqual(slot["minor"], slot["minor"] + 9_000_000)
         self.assertTrue(slot["amcm_present"])
         self.assertIn("不是父項的空白金額按工作規則顯示為 0", view["footnotes"][0])
+        piece = slot["components"][0]["pieces"][0]
+        self.assertEqual(piece["mapping_status"], "proposed")
+        self.assertEqual(piece["item_key"], "user:活期存款>澳門元")
+        self.assertTrue(piece["source_label"])
         child_blank = self._view(
             {(name, "2026-06-30"): self._deposits(notice_credit=0, demand_mop=None, demand_fx=200)},
             bucket_id="legal",
@@ -1754,6 +1759,87 @@ class BatchWorkingRuleTests(unittest.TestCase):
         self.assertIn(group, related_names)
         self.assertNotIn(legal, related_names)
         self.assertNotIn(bnu, related_names)
+
+    def test_null_or_mixed_decimal_places_block_deposit_and_ldr(self) -> None:
+        name = LEGAL_BANKS[0]
+        missing = self._deposits(notice_credit=0, demand_mop=1000, demand_fx=200)
+        missing[0] = self._line("user:活期存款>澳門元", credit=1000, places=None)
+        view = self._view(
+            {(name, "2026-06-30"): missing},
+            bucket_id="legal",
+            statement_date="2026-06-30",
+        )
+        slot = view["deposits"][0]
+        self.assertFalse(slot["included"])
+        self.assertIsNone(slot["minor"])
+        self.assertIsNone(slot["display"])
+        self.assertIn("amount_decimal_places", slot["reason"])
+        self.assertFalse(view["ratios"][0]["included"])
+        self.assertIsNone(view["deposit_svg"])
+        mixed = self._deposits(notice_credit=0, demand_mop=1000, demand_fx=200)
+        mixed[3] = self._line("user:定期存款>外幣", credit=40, places=None)
+        mixed_view = self._view(
+            {(name, "2026-06-30"): mixed},
+            bucket_id="legal",
+            statement_date="2026-06-30",
+        )
+        mixed_slot = mixed_view["deposits"][0]
+        self.assertFalse(mixed_slot["included"])
+        self.assertIsNone(mixed_slot["minor"])
+        self.assertIn("amount_decimal_places", mixed_slot["reason"])
+        self.assertIsNone(mixed_view["deposit_svg"])
+
+    def test_credit_side_loan_stays_negative(self) -> None:
+        name = LEGAL_BANKS[0]
+        lines = self._deposits(notice_credit=0, demand_mop=1000, demand_fx=200)
+        lines[-1] = self._line("user:放款", debit=100, credit=500)
+        view = self._view(
+            {(name, "2026-06-30"): lines},
+            bucket_id="legal",
+            statement_date="2026-06-30",
+        )
+        loan = next(item for item in view["loans"] if item["canonical_zh"] == name)
+        self.assertTrue(loan["included"])
+        self.assertEqual(loan["minor"], -400)
+        self.assertEqual(loan["display"], "-4.00")
+        self.assertIn('data-sign="neg"', view["loan_svg"])
+        self.assertIn("-4.00", view["loan_svg"])
+        self.assertIn('class="axis-line"', view["loan_svg"])
+
+    def test_negative_deposit_component_is_not_stacked(self) -> None:
+        name = LEGAL_BANKS[0]
+        lines = self._deposits(notice_credit=0, demand_mop=1000, demand_fx=200)
+        lines[0] = self._line("user:活期存款>澳門元", debit=800, credit=100)
+        view = self._view(
+            {(name, "2026-06-30"): lines},
+            bucket_id="legal",
+            statement_date="2026-06-30",
+        )
+        slot = view["deposits"][0]
+        self.assertFalse(slot["included"])
+        self.assertIsNone(slot["minor"])
+        self.assertIn("負數", slot["reason"])
+        self.assertIsNone(view["deposit_svg"])
+        self.assertFalse(view["ratios"][0]["included"])
+
+    def test_batch_defaults_to_the_latest_adopted_balance_sheet(self) -> None:
+        from phase1_dashboard.working import build_batch_view
+        name = LEGAL_BANKS[0]
+        adopted = _statement("e0", name, "2026-06-30")
+        later = _statement("e0", name, "2026-09-30", adopted=False)
+        row = self._line("user:放款", debit=10)
+        row["statement_id"] = adopted["statement_id"]
+        model = build_batch_view(
+            bucket_id="legal",
+            statement_date=None,
+            entity_id=None,
+            entities=[_entity("e0", name)],
+            statements=[adopted, later],
+            rows_by_statement={adopted["statement_id"]: [row]},
+        )
+        self.assertEqual(model["statement_date"], "2026-06-30")
+        loan = next(item for item in model["loans"] if item["canonical_zh"] == name)
+        self.assertTrue(loan["included"])
 
 
 if __name__ == "__main__":

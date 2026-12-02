@@ -54,7 +54,7 @@
 
 <section class="banner gating">
   <strong>這是已採納報表的候選行觀察，不是已核定金融指標。</strong>
-  每條柱只來自一行；沒有合計、沒有排名，也沒有把借方減貸方。缺口不是 0，亦不會補數。
+  每條柱只來自一行；沒有合計、沒有排名。兩邊都有金額時是借貸淨額，並在追溯表寫明。缺口不是 0，亦不會補數。
   <a href="/indicators">查看指標與口徑</a>
 </section>
 
@@ -138,7 +138,7 @@
             {% endif %}
             {% if slot.reason %}<div class="note">{{ slot.reason }}</div>{% endif %}
           </td>
-          <td class="amount">{% if slot.display %}{{ slot.display }}{% else %}—{% endif %}{% if slot.signed_for_display %}<div class="meta">原貸方 {{ slot.raw_display }}</div>{% endif %}{% if slot.zero_counterpart %}<div class="note">對邊為 0.00；按 0 對邊規則選{{ "借方" if slot.side == "debit" else "貸方" }}，需人手覆核。</div>{% endif %}</td>
+          <td class="amount">{% if slot.display %}{{ slot.display }}{% else %}—{% endif %}{% if slot.net %}<div class="note">借貸淨額（較大一方減去較小一方）</div>{% endif %}{% if slot.signed_for_display %}<div class="meta">原貸方 {{ slot.raw_display }}</div>{% endif %}{% if slot.zero_counterpart %}<div class="note">對邊為 0.00；按 0 對邊規則選{{ "借方" if slot.side == "debit" else "貸方" }}，需人手覆核。</div>{% endif %}</td>
           <td>{% if slot.mapping_status %}{{ slot.mapping_status }}{% if slot.mapping_status != "approved" %}（未核准候選）{% endif %}{% else %}—{% endif %}</td>
           <td>{{ slot.row_type or "—" }}</td>
           <td>
