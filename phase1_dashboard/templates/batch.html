@@ -99,6 +99,7 @@
       <span title="{{ slot.canonical_zh }}">{{ slot.display_name }}</span>
       {% if slot.included %}
       · {{ slot.display }}{% if slot.net %} · 借貸淨額（較大一方減去較小一方）{% endif %}
+      {% if slot.blank_as_zero %} · 空白按工作規則作 0，不是已核實的零{% endif %}
       {% if slot.mapping_status %} · {{ slot.mapping_status }}{% endif %}
       {% else %}
       · 缺口 · {{ slot.reason }}
@@ -123,7 +124,7 @@
       <span title="{{ slot.canonical_zh }}">{{ slot.display_name }}</span>
       {% if slot.included %}
       · 工作定義合計 {{ slot.minor }}
-      {% if slot.notice_blank_as_zero %} · 通知空白已按工作規則作 0{% endif %}
+      {% if slot.blank_as_zero %} · 空白按工作規則作 0，不是已核實的零{% endif %}
       {% if slot.net %} · 借貸淨額{% endif %}
       {% if slot.amcm_present %} · 見有 AMCM 存款，未計入{% endif %}
       {% else %}
@@ -147,7 +148,7 @@
     <li>
       <span title="{{ slot.canonical_zh }}">{{ slot.display_name }}</span>
       {% if slot.included %}
-      · {{ slot.display }}{% if slot.notice_blank_as_zero %} · 分母用了通知空白作 0{% endif %}
+      · {{ slot.display }}{% if slot.blank_as_zero %} · 分母用了空白作 0{% endif %}
       {% if slot.net %} · 含借貸淨額{% endif %}
       {% else %}
       · 未計算 · {{ slot.reason }}

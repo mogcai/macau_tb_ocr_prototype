@@ -147,7 +147,8 @@ def fetch_mappings(
                si.canonical_zh AS item_zh,
                si.canonical_pt AS item_pt,
                si.item_status,
-               si.merged_into_standard_item_id
+               si.merged_into_standard_item_id,
+               si.parent_standard_item_id
         FROM statement_row_mappings m
         JOIN standard_items si ON si.standard_item_id = m.standard_item_id
         WHERE m.statement_row_id IN ({placeholders})
@@ -170,7 +171,8 @@ def fetch_inserts(
                si.canonical_zh AS item_zh,
                si.canonical_pt AS item_pt,
                si.item_status,
-               si.merged_into_standard_item_id
+               si.merged_into_standard_item_id,
+               si.parent_standard_item_id
         FROM statement_row_adjustments a
         LEFT JOIN standard_items si ON si.standard_item_id = a.standard_item_id
         WHERE a.adjustment_type = 'insert'
@@ -178,6 +180,22 @@ def fetch_inserts(
           AND a.statement_id IN ({placeholders})
     """
     return _rows(connection.execute(sql, params))
+
+
+def fetch_catalogue_parent_ids(connection: sqlite3.Connection) -> set[str]:
+    """Standard items that have at least one catalogue child.
+
+    ``parent_standard_item_id`` is the schema link. A blank on one of these
+    items is a parent blank and is not a working zero.
+    """
+    found = connection.execute(
+        """
+        SELECT DISTINCT parent_standard_item_id
+        FROM standard_items
+        WHERE parent_standard_item_id IS NOT NULL
+        """
+    ).fetchall()
+    return {row[0] for row in found if row[0]}
 
 
 def fetch_publication_summary(connection: sqlite3.Connection) -> dict[str, int]:

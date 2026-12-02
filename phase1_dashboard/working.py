@@ -4,9 +4,12 @@ Loan stock, customer-deposit structure, and a working loan-to-deposit
 figure are display rules for adopted balance sheets. They are not approved
 indicators, not rankings, and not industry totals.
 
-Blank 通知存款 is shown as 0 so more points can be drawn. That zero is a
-working rule, not a verified zero. Other blank components, missing periods,
-and unadopted statements stay gaps.
+On an adopted statement, a blank amount on a non-parent row is shown as 0.
+That zero is a working rule, not a verified zero. A parent blank is not 0:
+a parent is a catalogue item that other standard items point at
+(``parent_standard_item_id``), or a row whose ``row_type`` is heading or
+header. Missing periods and unadopted statements are not 0. A row that is
+not on the statement at all is not a blank and is not 0.
 """
 from __future__ import annotations
 
@@ -21,10 +24,13 @@ from phase1_dashboard.charts import (
     chart_slot,
 )
 from phase1_dashboard.present import (
+    BLANK_AS_ZERO_CAPTION,
     ScopeError,
     _balance_rows,
+    both_sides_blank,
     build_coverage,
     candidate_keys,
+    is_parent_item,
     project_metadata_compliant,
 )
 from phase1_dashboard.scope import (
@@ -37,10 +43,7 @@ from phase1_dashboard.scope import (
     display_name,
 )
 
-NOTICE_FOOTNOTE = (
-    "通知存款空白按工作規則顯示為 0，不是已核實的零。"
-    "其他空白科目、未採納報表和缺期仍然不是 0。"
-)
+NOTICE_FOOTNOTE = BLANK_AS_ZERO_CAPTION
 AMCM_FOOTNOTE = (
     "user:AMCM存款 是資產側存放於金管局的款項，不計入客戶存款，"
     "也不進入這個工作定義存貸比的分母。"
@@ -54,12 +57,12 @@ INCOMPLETE_DEMAND = (
     "不當 0，也不當成完整的客戶存款或存貸比分母。"
 )
 
-# (id, label, parent key, notice-blank-as-zero)
-DEPOSIT_COMPONENTS: tuple[tuple[str, str, str, bool], ...] = (
-    ("demand", "活期", "user:活期存款", False),
-    ("time", "定期", "user:定期存款", False),
-    ("notice", "通知", "user:通知存款", True),
-    ("public", "公共機構", "user:公共機構存款", False),
+# (id, label, parent key). Blank non-parent pieces are working zeros.
+DEPOSIT_COMPONENTS: tuple[tuple[str, str, str], ...] = (
+    ("demand", "活期", "user:活期存款"),
+    ("time", "定期", "user:定期存款"),
+    ("notice", "通知", "user:通知存款"),
+    ("public", "公共機構", "user:公共機構存款"),
 )
 
 
@@ -103,13 +106,12 @@ def _decimal_places(row: dict[str, Any] | None, fallback: int | None) -> int | N
     return None
 
 
-def _piece(
-    rows: list[dict[str, Any]],
-    item_key: str,
-    *,
-    notice: bool,
-) -> dict[str, Any]:
-    """One currency piece. Notice blanks become a flagged zero."""
+def _piece(rows: list[dict[str, Any]], item_key: str) -> dict[str, Any]:
+    """One currency piece on an adopted statement.
+
+    A blank non-parent row is a working zero. A blank parent, a dash or
+    unreadable state, and a missing row are not zeros.
+    """
     matched = _exact_rows(rows, item_key)
     if len(matched) > 1:
         return {"status": "incomplete", "reason": f"{item_key} 有多於一行，未相加。"}
@@ -119,25 +121,30 @@ def _piece(
             "reason": f"{item_key} 不是現行 MOP、unit_scale 1 的單一候選。沒有換算。",
         }
     row = matched[0] if matched else None
-    if row is None or _credit_stock(row) is None:
-        if notice:
+    if row is None:
+        return {"status": "missing", "reason": f"沒有 {item_key}。這不是 0。"}
+    stock = _credit_stock(row)
+    if stock is None:
+        if both_sides_blank(row) and not is_parent_item(row):
             return {
                 "status": "amount",
                 "minor": 0,
                 "net": False,
-                "notice_blank_as_zero": True,
+                "blank_as_zero": True,
                 "decimal_places": _decimal_places(row, None),
             }
-        if row is None:
-            return {"status": "missing", "reason": f"沒有 {item_key}。這不是 0。"}
-        return {"status": "missing", "reason": f"{item_key} 空白。這不是 0。"}
-    minor, net = _credit_stock(row)
-    assert minor is not None
+        if is_parent_item(row) and both_sides_blank(row):
+            return {
+                "status": "missing",
+                "reason": f"{item_key} 是父項，空白不當 0。",
+            }
+        return {"status": "missing", "reason": f"{item_key} 沒有可用金額。這不是 0。"}
+    minor, net = stock
     return {
         "status": "amount",
         "minor": minor,
         "net": net,
-        "notice_blank_as_zero": False,
+        "blank_as_zero": False,
         "decimal_places": _decimal_places(row, None),
     }
 
@@ -154,7 +161,7 @@ def _combine(pieces: list[dict[str, Any]], *, label: str) -> dict[str, Any]:
         "label": label,
         "minor": sum(int(piece["minor"]) for piece in pieces),
         "net": any(piece.get("net") for piece in pieces),
-        "notice_blank_as_zero": any(piece.get("notice_blank_as_zero") for piece in pieces),
+        "blank_as_zero": any(piece.get("blank_as_zero") for piece in pieces),
         "decimal_places": next(
             (piece["decimal_places"] for piece in pieces if piece.get("decimal_places") is not None),
             None,
@@ -168,14 +175,13 @@ def deposit_component(
     canonical_zh: str,
     parent_key: str,
     label: str,
-    notice: bool,
 ) -> dict[str, Any]:
     """One deposit type for one entity-date.
 
     Ordinary layouts add the 澳門元 and 外幣 children and ignore a heading
-    parent. 大西洋 keeps the MOP amount on the parent. A blank 通知 piece
-    is a working zero. Any other blank piece leaves the component incomplete,
-    including 活期 with a blank 澳門元 child and a present 外幣 amount.
+    parent. 大西洋 keeps the MOP amount on the parent. A blank non-parent
+    child is a working zero, so a blank 活期澳門元 can complete the
+    component. A blank parent, including a blank 大西洋 parent, is not 0.
     """
     parent = _exact_rows(rows, parent_key)
     mop_key = _child(parent_key, "澳門元")
@@ -183,28 +189,28 @@ def deposit_component(
     mop_rows = _exact_rows(rows, mop_key)
     fx_rows = _exact_rows(rows, fx_key)
     if parent_key == "user:公共機構存款" and not mop_rows and not fx_rows:
-        return _piece(rows, parent_key, notice=notice) | {"label": label}
+        return _piece(rows, parent_key) | {"label": label}
     if canonical_zh == BNU_CANONICAL:
         if len(parent) == 1 and _usable_row(parent[0]) and _credit_stock(parent[0]) is not None:
-            if mop_rows and any(_credit_stock(row) is not None for row in mop_rows if _usable_row(row)):
+            if mop_rows and any(
+                _credit_stock(row) is not None for row in mop_rows if _usable_row(row)
+            ):
                 return {
                     "status": "incomplete",
                     "label": label,
                     "reason": "大西洋父項與澳門元子項同時有金額，沒有相加。",
                 }
-        mop = _piece(rows, parent_key, notice=notice)
-        fx = _piece(rows, fx_key, notice=notice)
-        # A missing FX row on BNU is still a gap unless this is 通知.
-        return _combine([mop, fx], label=label)
+        # Parent blank is not a MOP zero. A blank 外幣 child can be a working zero.
+        return _combine(
+            [_piece(rows, parent_key), _piece(rows, fx_key)],
+            label=label,
+        )
     if not mop_rows and not fx_rows:
-        return _piece(rows, parent_key, notice=notice) | {"label": label}
+        return _piece(rows, parent_key) | {"label": label}
     # A present child, even a blank one, means the ordinary child layout.
     # Do not fill a blank 澳門元 from the parent or from the 外幣 sibling.
     return _combine(
-        [
-            _piece(rows, mop_key, notice=notice),
-            _piece(rows, fx_key, notice=notice),
-        ],
+        [_piece(rows, mop_key), _piece(rows, fx_key)],
         label=label,
     )
 
@@ -218,9 +224,8 @@ def customer_deposits(
             canonical_zh=canonical_zh,
             parent_key=parent,
             label=label,
-            notice=notice,
         )
-        for _key, label, parent, notice in DEPOSIT_COMPONENTS
+        for _key, label, parent in DEPOSIT_COMPONENTS
     ]
     amcm_present = any(
         key == AMCM_KEY or str(key).startswith(AMCM_KEY + ">")
@@ -236,7 +241,7 @@ def customer_deposits(
             "minor": None,
             "amcm_excluded": True,
             "amcm_present": amcm_present,
-            "notice_blank_as_zero": any(item.get("notice_blank_as_zero") for item in components),
+            "blank_as_zero": any(item.get("blank_as_zero") for item in components),
             "net": any(item.get("net") for item in components),
         }
     places = {
@@ -253,7 +258,7 @@ def customer_deposits(
         "mixed_decimal_places": len(places) > 1,
         "amcm_excluded": True,
         "amcm_present": amcm_present,
-        "notice_blank_as_zero": any(item.get("notice_blank_as_zero") for item in components),
+        "blank_as_zero": any(item.get("blank_as_zero") for item in components),
         "net": any(item.get("net") for item in components),
     }
 
@@ -272,8 +277,11 @@ def _loan_point(cell: dict[str, Any], rows_by_statement: dict[str, list[dict[str
     point = slot["point"]
     side = point["side"]
     minor = int(point["minor"])
-    # Debit-normal stock: debit minus credit.
-    signed = minor if side == "debit" else (0 if side == "net" else -minor)
+    # Debit-normal stock: debit minus credit. A working-zero blank is 0.
+    if point.get("blank_as_zero"):
+        signed = 0
+    else:
+        signed = minor if side == "debit" else (0 if side == "net" else -minor)
     return {
         "status": "chart",
         "reason": None,
@@ -281,6 +289,7 @@ def _loan_point(cell: dict[str, Any], rows_by_statement: dict[str, list[dict[str
         "display_minor": minor,
         "display": point["display"],
         "net": bool(point.get("net")),
+        "blank_as_zero": bool(point.get("blank_as_zero")),
         "side": side,
         "mapping_status": point.get("mapping_status"),
         "decimal_places": point.get("amount_decimal_places"),
@@ -362,6 +371,7 @@ def build_batch_view(
             "minor": loan["minor"],
             "display": loan["display"],
             "net": loan["net"],
+            "blank_as_zero": loan.get("blank_as_zero"),
             "side": loan["side"],
             "mapping_status": loan.get("mapping_status"),
             "decimal_places": loan.get("decimal_places"),
@@ -379,7 +389,7 @@ def build_batch_view(
             ),
             "minor": deposit["minor"] if deposit["status"] == "amount" else None,
             "components": deposit["components"],
-            "notice_blank_as_zero": deposit.get("notice_blank_as_zero"),
+            "blank_as_zero": deposit.get("blank_as_zero"),
             "net": deposit.get("net"),
             "amcm_present": deposit.get("amcm_present"),
             "decimal_places": deposit.get("decimal_places"),
@@ -399,7 +409,7 @@ def build_batch_view(
                 "display": f"{ratio:.4f}",
                 "ratio": str(ratio),
                 "net": bool(loans[-1]["net"] or deposits[-1]["net"]),
-                "notice_blank_as_zero": deposits[-1]["notice_blank_as_zero"],
+                "blank_as_zero": deposits[-1]["blank_as_zero"],
             })
         else:
             if loans[-1]["included"] and deposits[-1]["included"] and deposits[-1]["minor"] == 0:
@@ -481,6 +491,8 @@ def _bars(slots: list[dict[str, Any]], title: str, note: str) -> str | None:
         value = abs(Decimal(str(slot["display"]).replace(",", "")))
         span = max(int(value / max_abs * (plot_w - 8)), 2)
         net = " · 借貸淨額" if slot.get("net") else ""
+        if slot.get("blank_as_zero"):
+            net += " · 空白作 0"
         parts.append(
             f'<rect x="{label_w}" y="{y + 4}" width="{span}" height="16" class="bar" '
             f'data-name="{_esc(slot["canonical_zh"])}" data-net="{1 if slot.get("net") else 0}">'
@@ -508,7 +520,7 @@ def _stacked(slots: list[dict[str, Any]]) -> str | None:
         'aria-label="客戶存款結構工作定義">',
         f'<text x="{label_w}" y="16" class="axis-title">'
         "客戶存款結構 · 活期／定期／通知／公共機構 · 不是官方客戶存款</text>",
-        '<text x="8" y="34" class="axis-note">通知空白顯示為 0，見圖下說明</text>',
+        '<text x="8" y="34" class="axis-note">非子項空白顯示為 0，見圖下說明。父項空白不是 0。</text>',
     ]
     for index, slot in enumerate(slots):
         y = 44 + index * row_h
@@ -541,7 +553,7 @@ def _stacked(slots: list[dict[str, Any]]) -> str | None:
                 f'data-component="{_esc(component["label"])}"></rect>'
             )
             x += span
-        flag = " · 通知空白作 0" if slot.get("notice_blank_as_zero") else ""
+        flag = " · 空白作 0" if slot.get("blank_as_zero") else ""
         net = " · 借貸淨額" if slot.get("net") else ""
         places = slot.get("decimal_places")
         text = (

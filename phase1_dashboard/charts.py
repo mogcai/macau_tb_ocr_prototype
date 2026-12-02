@@ -26,10 +26,13 @@ from decimal import Decimal
 from typing import Any
 
 from phase1_dashboard.present import (
+    BLANK_AS_ZERO_CAPTION,
     ScopeError,
     _balance_rows,
+    both_sides_blank,
     build_coverage,
     candidate_keys,
+    is_parent_item,
     project_metadata_compliant,
 )
 from phase1_dashboard.scope import (
@@ -93,7 +96,8 @@ def _one_sided_amount(row: dict[str, Any]) -> tuple[str, int, bool, bool] | None
     on the larger side. The third flag is the explicit-zero counterpart.
     The fourth flag is true whenever both sides are amounts, including an
     explicit zero. Equal amounts return side ``net`` and minor 0.
-    A blank side is not an amount and is not turned into zero here.
+    A blank side is not an amount. A fully blank non-parent row is handled
+    separately as a working zero; a blank parent is not.
     """
     debit_ok, credit_ok, debit_minor, credit_minor = _amount_sides(row)
     if debit_ok and credit_ok:
@@ -247,9 +251,17 @@ def chart_slot(
             "amount_decimal_places 未記載或不合法。沒有把小數位當成 2，亦沒有畫入圖。",
         )
     sided = _one_sided_amount(row)
+    blank_as_zero = False
     if sided is None:
-        return _slot("amount_side", "借貸兩欄不能確定單一金額，沒有選邊。")
-    side, minor, zero_counterpart, net = sided
+        if both_sides_blank(row) and not is_parent_item(row):
+            side, minor, zero_counterpart, net = "working_zero", 0, False, False
+            blank_as_zero = True
+        elif is_parent_item(row) and both_sides_blank(row):
+            return _slot("parent_blank", "父項空白，不當 0。這不是已核實的缺額。")
+        else:
+            return _slot("amount_side", "借貸兩欄不能確定單一金額，沒有選邊。")
+    else:
+        side, minor, zero_counterpart, net = sided
     source = next(
         (candidate for candidate in row.get("candidates") or []
          if candidate.get("item_key") == item_key),
@@ -278,6 +290,7 @@ def chart_slot(
             "amount_decimal_places": decimal_places,
             "zero_counterpart": zero_counterpart,
             "net": net,
+            "blank_as_zero": blank_as_zero,
             "financially_validated": False,
             "presented_as_approved_scale": False,
         },
@@ -602,6 +615,14 @@ def build_chart_view(
                 for quarters in trend_by_entity.values()
                 for slot in quarters
             ),
+            blank=any(
+                (slot.get("point") or {}).get("blank_as_zero")
+                for slot in series
+            ) or any(
+                (slot.get("point") or {}).get("blank_as_zero")
+                for quarters in trend_by_entity.values()
+                for slot in quarters
+            ),
         ),
     }
 
@@ -674,6 +695,7 @@ def _caption(
     bucket_title: str,
     explicit_item: bool = False,
     net: bool = False,
+    blank: bool = False,
 ) -> str:
     label = item_zh or item_key or "未選候選"
     text = (
@@ -686,12 +708,34 @@ def _caption(
         text += " user:總計 不是總資產。"
     if net:
         text += " " + NET_CAPTION
+    if blank:
+        text += " " + BLANK_AS_ZERO_CAPTION
     return text
+
+
+def _align_blank_zeros(points: list[dict[str, Any]]) -> None:
+    """Let a working-zero blank share the chart of the real amount side.
+
+    The zero is still flagged ``blank_as_zero``. It does not invent a side
+    when the other points do not agree with each other.
+    """
+    real_sides = {
+        point.get("side")
+        for point in points
+        if not point.get("blank_as_zero") and point.get("side")
+    }
+    if len(real_sides) != 1:
+        return
+    side = next(iter(real_sides))
+    for point in points:
+        if point.get("blank_as_zero"):
+            point["side"] = side
 
 
 def _cross_bank(series: list[dict[str, Any]]) -> dict[str, Any]:
     bars = [slot for slot in series if slot["included_in_chart"] and slot["point"]]
     points = [slot["point"] for slot in bars]
+    _align_blank_zeros(points)
     signatures = {_signature(point) for point in points}
     drawn = False
     reason = None
@@ -748,6 +792,9 @@ def _cross_bank(series: list[dict[str, Any]]) -> dict[str, Any]:
                     else None
                 ),
                 "net": slot["point"].get("net") if slot["point"] else False,
+                "blank_as_zero": (
+                    slot["point"].get("blank_as_zero") if slot["point"] else False
+                ),
                 "mapping_status": (
                     slot["point"]["mapping_status"] if slot["point"] else None
                 ),
@@ -778,6 +825,7 @@ def _trend(quarters: list[dict[str, Any]]) -> dict[str, Any]:
         if slot.get("included_in_chart") and slot.get("point")
     ]
     points = [slot["point"] for slot in charted]
+    _align_blank_zeros(points)
     signatures = {_signature(point) for point in points}
     drawn = False
     is_trend = False

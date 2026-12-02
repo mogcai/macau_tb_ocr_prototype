@@ -1322,7 +1322,7 @@ class DashboardFixtureTests(unittest.TestCase):
         self.assertIn("商業銀行", text)
         self.assertNotIn("澳國", text)
         self.assertNotIn("澳商", text)
-        self.assertIn("通知存款空白按工作規則顯示為 0", text)
+        self.assertIn("不是父項的空白金額按工作規則顯示為 0", text)
         self.assertIn("不是金管局官方", text)
         self.assertIn("2025-12-31", text)
         self.assertIn("不是 15 家完整比較", text)
@@ -1485,12 +1485,26 @@ class ChartBoundaryTests(unittest.TestCase):
 
 
 class BatchWorkingRuleTests(unittest.TestCase):
-    def _line(self, key: str, *, credit: int | None = None, debit: int | None = None) -> dict:
+    def _line(
+        self,
+        key: str,
+        *,
+        credit: int | None = None,
+        debit: int | None = None,
+        parent: bool = False,
+        debit_state: str | None = None,
+        credit_state: str | None = None,
+    ) -> dict:
+        if debit_state is None:
+            debit_state = "amount" if debit is not None else "blank"
+        if credit_state is None:
+            credit_state = "amount" if credit is not None else "blank"
         return {
             "statement_row_id": "sr-" + key,
             "statement_type": "balance_sheet",
             "label": key,
-            "row_type": "item",
+            "row_type": "heading" if parent else "item",
+            "is_parent_item": parent,
             "statement_order": 1,
             "mapping_status": "proposed",
             "candidates": [{
@@ -1498,11 +1512,12 @@ class BatchWorkingRuleTests(unittest.TestCase):
                 "item_zh": key,
                 "item_status": "approved",
                 "merged_into_standard_item_id": None,
+                "is_catalogue_parent": parent,
                 "catalogue_current": True,
             }],
             "catalogue_current": True,
-            "debit_state": "amount" if debit is not None else "blank",
-            "credit_state": "amount" if credit is not None else "blank",
+            "debit_state": debit_state,
+            "credit_state": credit_state,
             "debit": {"minor": debit, "text": None, "reading": None},
             "credit": {"minor": credit, "text": None, "reading": None},
             "currency": "MOP",
@@ -1562,7 +1577,7 @@ class BatchWorkingRuleTests(unittest.TestCase):
         self.assertNotIn("澳商", display_name("澳門商業銀行股份有限公司"))
         self.assertEqual(display_name("中國工商銀行股份有限公司澳門分行"), "工銀分行")
 
-    def test_notice_blank_is_zero_and_other_blanks_are_not(self) -> None:
+    def test_non_parent_blank_is_working_zero_and_parent_blank_is_not(self) -> None:
         name = LEGAL_BANKS[0]
         view = self._view(
             {(name, "2026-06-30"): self._deposits(notice_credit=None, demand_mop=1000, demand_fx=200)},
@@ -1571,25 +1586,60 @@ class BatchWorkingRuleTests(unittest.TestCase):
         )
         slot = view["deposits"][0]
         self.assertTrue(slot["included"])
-        self.assertTrue(slot["notice_blank_as_zero"])
+        self.assertTrue(slot["blank_as_zero"])
         self.assertEqual(slot["minor"], 1000 + 200 + 300 + 40 + 0 + 0 + 50)
         self.assertNotEqual(slot["minor"], slot["minor"] + 9_000_000)
         self.assertTrue(slot["amcm_present"])
-        self.assertIn("通知存款空白按工作規則顯示為 0", view["footnotes"][0])
-        broken = self._deposits(notice_credit=0, demand_mop=None, demand_fx=200)
-        missing = self._view(
-            {(name, "2026-06-30"): broken},
+        self.assertIn("不是父項的空白金額按工作規則顯示為 0", view["footnotes"][0])
+        child_blank = self._view(
+            {(name, "2026-06-30"): self._deposits(notice_credit=0, demand_mop=None, demand_fx=200)},
             bucket_id="legal",
             statement_date="2026-06-30",
         )
-        demand = missing["deposits"][0]
-        self.assertFalse(demand["included"])
-        self.assertIsNone(demand["minor"])
-        self.assertIn("空白", demand["reason"])
-        self.assertIn("澳門元", demand["reason"])
-        self.assertFalse(missing["ratios"][0]["included"])
+        demand = child_blank["deposits"][0]
+        self.assertTrue(demand["included"])
+        self.assertTrue(demand["blank_as_zero"])
+        self.assertEqual(demand["minor"], 0 + 200 + 300 + 40 + 0 + 0 + 50)
+        self.assertTrue(child_blank["ratios"][0]["included"])
+        dashed = self._deposits(notice_credit=0, demand_mop=1000, demand_fx=200)
+        dashed[3] = self._line(
+            "user:定期存款>外幣", debit_state="dash", credit_state="blank",
+        )
+        not_blank = self._view(
+            {(name, "2026-06-30"): dashed},
+            bucket_id="legal",
+            statement_date="2026-06-30",
+        )
+        self.assertFalse(not_blank["deposits"][0]["included"])
+        self.assertIn("不是 0", not_blank["deposits"][0]["reason"])
+        self.assertNotIn("父項", not_blank["deposits"][0]["reason"])
 
-    def test_branch_demand_blank_does_not_fill_deposits_or_ldr(self) -> None:
+    def test_bnu_parent_blank_is_not_zero(self) -> None:
+        bnu = "大西洋銀行股份有限公司"
+        lines = [
+            self._line("user:活期存款", parent=True),
+            self._line("user:活期存款>外幣", credit=30),
+            self._line("user:定期存款", credit=200, parent=True),
+            self._line("user:定期存款>外幣", credit=20),
+            self._line("user:通知存款", credit=0, parent=True),
+            self._line("user:通知存款>外幣", credit=0),
+            self._line("user:公共機構存款", credit=15),
+            self._line("user:放款", debit=100),
+        ]
+        view = self._view(
+            {(bnu, "2026-06-30"): lines},
+            bucket_id="legal",
+            statement_date="2026-06-30",
+        )
+        slot = next(item for item in view["deposits"] if item["canonical_zh"] == bnu)
+        self.assertFalse(slot["included"])
+        self.assertIsNone(slot["minor"])
+        self.assertIn("父項", slot["reason"])
+        self.assertIn("空白不當 0", slot["reason"])
+        ratio = next(item for item in view["ratios"] if item["canonical_zh"] == bnu)
+        self.assertFalse(ratio["included"])
+
+    def test_branch_demand_blank_child_completes_with_zero(self) -> None:
         branch = "中國工商銀行股份有限公司澳門分行"
         lines = [
             self._line("user:活期存款>澳門元"),
@@ -1609,14 +1659,15 @@ class BatchWorkingRuleTests(unittest.TestCase):
         )
         slot = next(item for item in view["deposits"] if item["canonical_zh"] == branch)
         self.assertEqual(slot["display_name"], "工銀分行")
-        self.assertFalse(slot["included"])
-        self.assertIsNone(slot["minor"])
-        self.assertIn("活期" , slot["reason"] + slot["components"][0].get("reason", ""))
+        self.assertTrue(slot["included"])
+        self.assertTrue(slot["blank_as_zero"])
+        self.assertEqual(slot["minor"], 0 + 500 + 10 + 10 + 0 + 0 + 10)
+        self.assertNotIn("8000000", str(slot["minor"]))
         ratio = next(item for item in view["ratios"] if item["canonical_zh"] == branch)
         loan = next(item for item in view["loans"] if item["canonical_zh"] == branch)
-        self.assertFalse(ratio["included"])
-        self.assertNotIn("8000000", str(view["deposits"]))
+        self.assertTrue(ratio["included"])
         self.assertTrue(loan["included"])
+        self.assertIn("空白", view["footnotes"][0])
 
     def test_unadopted_and_missing_periods_are_not_zero(self) -> None:
         name = LEGAL_BANKS[0]
@@ -1661,11 +1712,11 @@ class BatchWorkingRuleTests(unittest.TestCase):
         legal = "中國工商銀行(澳門)股份有限公司"
         group = "中國工商銀行(澳門)股份有限公司(集團)"
         bnu_lines = [
-            self._line("user:活期存款", credit=700),
+            self._line("user:活期存款", credit=700, parent=True),
             self._line("user:活期存款>外幣", credit=30),
-            self._line("user:定期存款", credit=200),
+            self._line("user:定期存款", credit=200, parent=True),
             self._line("user:定期存款>外幣", credit=20),
-            self._line("user:通知存款"),
+            self._line("user:通知存款", credit=0, parent=True),
             self._line("user:通知存款>外幣"),
             self._line("user:公共機構存款", credit=15),
             self._line("user:放款", debit=500, credit=0),
@@ -1686,7 +1737,7 @@ class BatchWorkingRuleTests(unittest.TestCase):
         self.assertNotIn(group, names)
         bnu_slot = next(slot for slot in view["deposits"] if slot["canonical_zh"] == bnu)
         self.assertTrue(bnu_slot["included"])
-        self.assertTrue(bnu_slot["notice_blank_as_zero"])
+        self.assertTrue(bnu_slot["blank_as_zero"])
         self.assertEqual(bnu_slot["minor"], 700 + 30 + 200 + 20 + 0 + 0 + 15)
         self.assertEqual(view["loans"][names.index(bnu)]["net"], True)
         self.assertIn("大西洋", view["footnotes"][3])

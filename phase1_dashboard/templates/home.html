@@ -99,6 +99,7 @@
     <li>
       <span title="{{ slot.canonical_zh }}">{{ slot.display_name or slot.canonical_zh }}</span> · {{ slot.display }} · {{ slot.mapping_status }}{% if slot.mapping_status != "approved" %}（未核准候選）{% endif %} · row_type {{ slot.row_type or "—" }}
       {% if slot.net %} · 借貸淨額（較大一方減去較小一方）{% endif %}
+      {% if slot.blank_as_zero %} · 空白按工作規則作 0，不是已核實的零{% endif %}
       {% if slot.zero_counterpart %} · 對邊為 0.00，淨額等於有金額的一邊，需人手覆核{% endif %}
       {% if slot.statement_id %}<a href="/statements/{{ slot.statement_id }}{% if slot.statement_row_id %}#{{ slot.statement_row_id }}{% endif %}">報表行</a>{% endif %}
     </li>

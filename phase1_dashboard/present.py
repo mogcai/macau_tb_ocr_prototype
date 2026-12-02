@@ -141,6 +141,7 @@ def classify_row(
                 "item_pt": insert.get("item_pt"),
                 "item_status": insert.get("item_status"),
                 "merged_into_standard_item_id": insert.get("merged_into_standard_item_id"),
+                "parent_standard_item_id": insert.get("parent_standard_item_id"),
             }
         ]
         also_proposed = False
@@ -255,6 +256,50 @@ def repeated_candidate_notes(rows: list[dict[str, Any]]) -> list[str]:
     ]
 
 
+# Heading lines are parents even when the catalogue link is missing.
+# ``header`` is the same idea on a column-title row.
+HEADING_ROW_TYPES = frozenset({"heading", "header"})
+
+BLANK_AS_ZERO_CAPTION = (
+    "已採納報表上，不是父項的空白金額按工作規則顯示為 0，不是已核實的零。"
+    "父項空白不當 0：父項是目錄裡有子項的標準項"
+    "（standard_items.parent_standard_item_id 指向它），"
+    "或 row_type 為 heading／header。"
+    "缺期和未採納報表也不是 0。"
+)
+
+
+def is_parent_item(row: dict[str, Any]) -> bool:
+    """A blank on a parent item must not be displayed as zero.
+
+    Two structural signals, both from this schema:
+
+    * ``row_type`` (effective) is ``heading`` or ``header``. That row is a
+      heading, not a leaf amount.
+    * The mapped standard item is a catalogue parent: some
+      ``standard_items.parent_standard_item_id`` points at its
+      ``standard_item_id``. ``load_scope`` stamps that as
+      ``is_parent_item`` / ``is_catalogue_parent``. A currency child such
+      as ``user:活期存款>澳門元`` is not a parent.
+
+    A missing row is not a parent blank and is not a zero. Callers treat
+    absence separately. Dash, unreadable, and ambiguous states are not blanks.
+    """
+    if row.get("is_parent_item") is True:
+        return True
+    if (row.get("row_type") or "") in HEADING_ROW_TYPES:
+        return True
+    for candidate in row.get("candidates") or []:
+        if candidate.get("is_catalogue_parent"):
+            return True
+    return False
+
+
+def both_sides_blank(row: dict[str, Any]) -> bool:
+    """True only when both amount states are the stored value ``blank``."""
+    return row.get("debit_state") == "blank" and row.get("credit_state") == "blank"
+
+
 def catalogue_item_current(item: dict[str, Any] | None) -> bool:
     """A current catalogue item is item_status approved and not merged away.
 
@@ -281,6 +326,8 @@ def _candidate(item: dict[str, Any]) -> dict[str, Any]:
         "standard_item_id": item.get("standard_item_id"),
         "item_status": item.get("item_status"),
         "merged_into_standard_item_id": merged_into,
+        "parent_standard_item_id": item.get("parent_standard_item_id"),
+        "is_catalogue_parent": bool(item.get("is_catalogue_parent")),
         "catalogue_current": catalogue_item_current(item),
         "mapping_status": item.get("mapping_status"),
         "match_method": item.get("match_method"),

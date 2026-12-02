@@ -293,6 +293,35 @@ class ChartSlotTests(unittest.TestCase):
         self.assertEqual(two_zero["point"]["minor"], 0)
         self.assertTrue(two_zero["point"]["net"])
 
+        blank_leaf = slot([
+            _row(
+                "user:放款", None, debit_state="blank", credit_state="blank",
+                statement_id=statement["statement_id"],
+            )
+        ])
+        self.assertEqual(blank_leaf["status"], "chart")
+        self.assertEqual(blank_leaf["point"]["minor"], 0)
+        self.assertTrue(blank_leaf["point"]["blank_as_zero"])
+
+        blank_parent = slot([
+            _row(
+                "user:放款", None, debit_state="blank", credit_state="blank",
+                row_type="heading", statement_id=statement["statement_id"],
+            )
+        ])
+        self.assertEqual(blank_parent["status"], "parent_blank")
+        self.assertIsNone(blank_parent["point"])
+        self.assertIn("父項", blank_parent["reason"])
+
+        dashed = slot([
+            _row(
+                "user:放款", None, debit_state="dash", credit_state="blank",
+                statement_id=statement["statement_id"],
+            )
+        ])
+        self.assertEqual(dashed["status"], "amount_side")
+        self.assertFalse(dashed["included_in_chart"])
+
 
 class ChartViewTests(unittest.TestCase):
     def _view(self, specs, **kwargs):

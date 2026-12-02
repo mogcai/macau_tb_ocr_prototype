@@ -45,6 +45,7 @@ def load_scope(connection: sqlite3.Connection) -> dict[str, Any]:
         mappings_by_row[mapping["statement_row_id"]].append(mapping)
     statements_by_id = {statement["statement_id"]: statement for statement in statements}
     rows_by_statement: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    catalogue_parent_ids = queries.fetch_catalogue_parent_ids(connection)
     for raw in raw_rows:
         statement = statements_by_id[raw["statement_id"]]
         rows_by_statement[raw["statement_id"]].append(
@@ -55,6 +56,21 @@ def load_scope(connection: sqlite3.Connection) -> dict[str, Any]:
                 statement,
             )
         )
+    for rows in rows_by_statement.values():
+        for row in rows:
+            candidate_ids = [
+                candidate.get("standard_item_id")
+                for candidate in row.get("candidates") or []
+            ]
+            catalogue_parent = any(
+                item_id in catalogue_parent_ids for item_id in candidate_ids if item_id
+            )
+            for candidate in row.get("candidates") or []:
+                item_id = candidate.get("standard_item_id")
+                candidate["is_catalogue_parent"] = bool(item_id and item_id in catalogue_parent_ids)
+            row["is_parent_item"] = catalogue_parent or (
+                (row.get("row_type") or "") in {"heading", "header"}
+            )
     return {
         "entities": entities,
         "statements": statements,
