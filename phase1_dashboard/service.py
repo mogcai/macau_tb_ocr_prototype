@@ -102,6 +102,7 @@ def indicators(connection: sqlite3.Connection) -> dict[str, Any]:
         approved_rows=coverage_model["mapping"]["approved"],
         proposed_rows=coverage_model["mapping"]["proposed"],
     )
+    model["window"] = list(coverage_model["window"])
     model["page_warnings"] = list(PAGE_WARNINGS)
     return model
 
@@ -176,13 +177,12 @@ def statement_detail(
     statement = queries.fetch_statement(connection, statement_id)
     if statement is None:
         return None
-    rows: list[dict[str, Any]] = []
-    if is_usable_statement(statement):
-        scope = load_scope(connection)
-        rows = scope["rows_by_statement"].get(statement_id, [])
+    scope = load_scope(connection)
+    rows = scope["rows_by_statement"].get(statement_id, []) if is_usable_statement(statement) else []
     model = build_statement_view(statement, rows)
     if model is not None:
         model["page_warnings"] = list(PAGE_WARNINGS)
+        model["window"] = list(build_coverage(**scope)["window"])
     return model
 
 

@@ -14,7 +14,6 @@ from phase1_dashboard.db import DashboardDataError, friendly_db_error, open_read
 from phase1_dashboard.present import ScopeError, aggregate_placeholder
 from phase1_dashboard.scope import (
     BUCKETS,
-    COMPARISON_DATES,
     MAPPING_STATUSES,
     NOT_SAFELY_COMPARABLE,
     PAGE_WARNINGS,
@@ -99,7 +98,7 @@ def create_app(db_path: Path | str) -> FastAPI:
 
     def common() -> dict[str, Any]:
         return {
-            "window": COMPARISON_DATES,
+            "window": (),
             "buckets": BUCKETS,
             "page_warnings": PAGE_WARNINGS,
             "not_comparable": NOT_SAFELY_COMPARABLE,
