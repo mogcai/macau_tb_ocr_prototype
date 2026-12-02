@@ -6,7 +6,7 @@
 
 ## 本機第一期檢視
 
-已採納首批機構同 2026-03-31、2026-06-30、2026-09-30 三季，可以在自己電腦上對着 V3 SQLite 看。這是只讀檢視，不是 Workbench，不會改對照或 adopted 狀態。
+已採納首批機構的結算日由你打開的 V3 SQLite 實際出現的日期決定（目前資料庫有 2024-12-31 至 2026-09-30 共 8 個），不是寫死三季。可以在自己電腦上對着 V3 SQLite 看。這是只讀檢視，不是 Workbench，不會改對照或 adopted 狀態。首批工作定義圖表在 <http://127.0.0.1:8010/batch>。
 
 ```bash
 python -m pip install -r requirements-workbench.txt

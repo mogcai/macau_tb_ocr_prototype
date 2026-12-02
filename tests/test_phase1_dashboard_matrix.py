@@ -201,6 +201,39 @@ class MatrixRulesTests(unittest.TestCase):
         self.assertFalse(plain["net"])
         self.assertEqual(plain["display"], "4.00")
 
+    def test_equal_two_sided_zero_bar_does_not_block_the_group(self) -> None:
+        name = LEGAL_BANKS[0]
+        dates = ("2026-03-31", "2026-06-30")
+        view = _view(
+            [name],
+            dates,
+            {
+                (name, "2026-03-31"): [
+                    _row(
+                        "user:現金",
+                        0,
+                        statement_id="s0-2026-03-31",
+                        row_id="zero-net",
+                        credit_minor=0,
+                        credit_state="amount",
+                    )
+                ],
+                (name, "2026-06-30"): [
+                    _row(
+                        "user:現金",
+                        100,
+                        statement_id="s0-2026-06-30",
+                        row_id="debit",
+                    )
+                ],
+            },
+            item_keys=["user:現金"],
+        )
+        self.assertTrue(view["drawn"])
+        self.assertEqual(view["mode"], "comparison")
+        self.assertIn("借方", view["svg"])
+        self.assertNotIn("借貸淨額（借方與貸方相等）", view["svg"])
+
 
 class MatrixSelectionTests(unittest.TestCase):
     def test_multi_entity_item_and_date_selection_draws_grouped_bars(self) -> None:

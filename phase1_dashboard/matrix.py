@@ -31,6 +31,8 @@ from phase1_dashboard.charts import (
     _item_catalogue,
     _item_preference,
     _mismatch_note,
+    _series_side,
+    _signature_points,
     _signature_text,
     _side_label,
     chart_slot,
@@ -238,8 +240,9 @@ def build_matrix_view(
     signature_fields = tuple(
         field for field in SIGNATURE_FIELDS if not (signed and field == "side")
     )
+    comparable = _signature_points(points)
     signatures = {
-        tuple(point.get(field) for field in signature_fields) for point in points
+        tuple(point.get(field) for field in signature_fields) for point in comparable
     }
     drawn = False
     mode = None
@@ -252,7 +255,7 @@ def build_matrix_view(
             )
         elif len(signatures) > 1:
             signature_note, differing = _mismatch_note(
-                points, ignore=("side",) if signed else ()
+                comparable, ignore=("side",) if signed else ()
             )
             reason = signature_note
             if differing == [SIGNATURE_LABELS["side"]] and not signed:
@@ -278,7 +281,7 @@ def build_matrix_view(
                 )
             else:
                 signature_note = (
-                    "全部柱共用同一比較簽章：" + _signature_text(points[0]) + "。"
+                    "全部柱共用同一比較簽章：" + _signature_text(comparable[0]) + "。"
                 )
             if mode == "observation":
                 reason = "只有一個有效點，這是單期觀察，不是趨勢或排名。"
@@ -466,7 +469,7 @@ def _matrix_svg(
     if not displayed:
         return ""
     decimal_places = displayed[0][2]["amount_decimal_places"]
-    side = displayed[0][2]["side"]
+    side = _series_side([point for _, _, point in displayed])
     side_text = (
         "貸方 × -1（借方不變）" if signed else _side_label(side)
     )

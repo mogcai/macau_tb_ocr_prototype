@@ -1468,6 +1468,53 @@ class ChartBoundaryTests(unittest.TestCase):
         self.assertEqual(view["trend"]["svg"].count('class="trend-line"'), 0)
         self.assertEqual(view["trend"]["svg"].count("<circle"), 2)
 
+    def test_equal_two_sided_zero_does_not_block_the_trend(self) -> None:
+        name = LEGAL_BANKS[0]
+        view = self._view(
+            {
+                (name, "2026-03-31"): self._row(
+                    "user:現金", 0, credit_state="amount", credit_minor=0
+                ),
+                (name, "2026-06-30"): self._row("user:現金", 100),
+            },
+            bucket_id="legal",
+            statement_date="2026-06-30",
+            item_key="user:現金",
+            entity_id="e0",
+        )
+        trend = {slot["statement_date"]: slot for slot in view["trend"]["slots"]}
+        self.assertTrue(trend["2026-03-31"]["included_in_chart"])
+        self.assertEqual(trend["2026-03-31"]["minor"], 0)
+        self.assertEqual(trend["2026-03-31"]["display"], "0.00")
+        self.assertTrue(view["trend"]["drawn"])
+        self.assertTrue(view["trend"]["is_trend"])
+        self.assertEqual(view["trend"]["side"], "debit")
+        self.assertNotIn(
+            "借貸淨額（借方與貸方相等）", view["trend"]["svg"]
+        )
+        self.assertIn("借方", view["trend"]["svg"])
+
+    def test_equal_two_sided_zero_matches_the_other_bank_side(self) -> None:
+        name_a, name_b = LEGAL_BANKS[:2]
+        view = self._view(
+            {
+                (name_a, "2026-06-30"): self._row(
+                    "user:現金", 0, credit_state="amount", credit_minor=0
+                ),
+                (name_b, "2026-06-30"): self._row("user:現金", 100),
+            },
+            bucket_id="legal",
+            statement_date="2026-06-30",
+            item_key="user:現金",
+            entity_id=None,
+        )
+        self.assertTrue(view["cross_bank"]["drawn"])
+        self.assertIsNotNone(view["cross_bank"]["svg"])
+        self.assertEqual(view["cross_bank"]["side"], "debit")
+        self.assertNotIn(
+            "借貸淨額（借方與貸方相等）", view["cross_bank"]["svg"]
+        )
+
     def test_one_bank_does_not_become_a_cross_bank_chart(self) -> None:
         name = LEGAL_BANKS[0]
         view = self._view(

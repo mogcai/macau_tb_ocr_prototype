@@ -713,6 +713,41 @@ def _caption(
     return text
 
 
+def _no_direction(point: dict[str, Any]) -> bool:
+    """A displayed zero carries no debit/credit direction to compare.
+
+    That covers a working-zero blank and an equal two-sided net
+    (``debit == credit``, whose stored side is ``net``). The point keeps its
+    own label for display and trace; comparability ignores the direction
+    instead of treating it as a third side.
+    """
+    if point.get("blank_as_zero"):
+        return True
+    return bool(point.get("net")) and point.get("minor") == 0
+
+
+def _signature_points(points: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return copies prepared for signature comparison.
+
+    A zero with no direction shares the single real side in the series.
+    Two different real sides still stay incomparable, and no side is
+    invented when the real points disagree. The stored points are not
+    changed, so the trace table keeps the original ``net`` label.
+    """
+    real_sides = {
+        point.get("side")
+        for point in points
+        if not _no_direction(point) and point.get("side")
+    }
+    if len(real_sides) > 1:
+        return points
+    side = next(iter(real_sides)) if real_sides else None
+    return [
+        {**point, "side": side} if _no_direction(point) else point
+        for point in points
+    ]
+
+
 def _align_blank_zeros(points: list[dict[str, Any]]) -> None:
     """Let a working-zero blank share the chart of the real amount side.
 
@@ -722,7 +757,7 @@ def _align_blank_zeros(points: list[dict[str, Any]]) -> None:
     real_sides = {
         point.get("side")
         for point in points
-        if not point.get("blank_as_zero") and point.get("side")
+        if not _no_direction(point) and point.get("side")
     }
     if len(real_sides) != 1:
         return
@@ -732,11 +767,20 @@ def _align_blank_zeros(points: list[dict[str, Any]]) -> None:
             point["side"] = side
 
 
+def _series_side(points: list[dict[str, Any]]) -> str | None:
+    """Direction label for a series; a zero with no direction is skipped."""
+    for point in points:
+        if not _no_direction(point) and point.get("side"):
+            return point["side"]
+    return points[0].get("side") if points else None
+
+
 def _cross_bank(series: list[dict[str, Any]]) -> dict[str, Any]:
     bars = [slot for slot in series if slot["included_in_chart"] and slot["point"]]
     points = [slot["point"] for slot in bars]
     _align_blank_zeros(points)
-    signatures = {_signature(point) for point in points}
+    comparable = _signature_points(points)
+    signatures = {_signature(point) for point in comparable}
     drawn = False
     reason = None
     signature_note = "未畫入圖。"
@@ -745,7 +789,7 @@ def _cross_bank(series: list[dict[str, Any]]) -> dict[str, Any]:
     elif len(bars) == 1:
         reason = "只有一間符合並排條件，不畫成跨行比較。"
     elif len(signatures) > 1:
-        signature_note, _ = _mismatch_note(points)
+        signature_note, _ = _mismatch_note(comparable)
         reason = signature_note
         # Do not leave a half-drawn comparison: every point is excluded.
         for slot in series:
@@ -755,9 +799,9 @@ def _cross_bank(series: list[dict[str, Any]]) -> dict[str, Any]:
                 slot["reason"] = signature_note
     else:
         drawn = True
-        signature_note = "全部點共用同一比較簽章：" + _signature_text(points[0]) + "。"
+        signature_note = "全部點共用同一比較簽章：" + _signature_text(comparable[0]) + "。"
     svg = _bar_svg(series) if drawn else None
-    side = points[0].get("side") if drawn and points else None
+    side = _series_side(points) if drawn and points else None
     return {
         "drawn": drawn,
         "mode": "comparison" if drawn else None,
@@ -826,7 +870,8 @@ def _trend(quarters: list[dict[str, Any]]) -> dict[str, Any]:
     ]
     points = [slot["point"] for slot in charted]
     _align_blank_zeros(points)
-    signatures = {_signature(point) for point in points}
+    comparable = _signature_points(points)
+    signatures = {_signature(point) for point in comparable}
     drawn = False
     is_trend = False
     mode = None
@@ -837,7 +882,7 @@ def _trend(quarters: list[dict[str, Any]]) -> dict[str, Any]:
     elif not points:
         reason = "這間機構在已發現的結算日都沒有可畫的單一候選。缺期不是 0。"
     elif len(signatures) > 1:
-        signature_note, _ = _mismatch_note(points)
+        signature_note, _ = _mismatch_note(comparable)
         reason = signature_note
         for slot in quarters:
             if slot.get("included_in_chart"):
@@ -848,7 +893,7 @@ def _trend(quarters: list[dict[str, Any]]) -> dict[str, Any]:
         drawn = True
         is_trend = len(points) >= 2
         mode = "trend" if is_trend else "observation"
-        signature_note = "全部點共用同一比較簽章：" + _signature_text(points[0]) + "。"
+        signature_note = "全部點共用同一比較簽章：" + _signature_text(comparable[0]) + "。"
         if not is_trend:
             reason = "只有一個有效日期，這是單期觀察，不是趨勢。"
     return {
@@ -856,7 +901,7 @@ def _trend(quarters: list[dict[str, Any]]) -> dict[str, Any]:
         "is_trend": is_trend,
         "mode": mode,
         "reason": reason,
-        "side": points[0].get("side") if drawn and points else None,
+        "side": _series_side(points) if drawn and points else None,
         "signature_note": signature_note,
         "slots": [
             {
@@ -906,7 +951,7 @@ def _bar_svg(series: list[dict[str, Any]]) -> str:
     bars = [slot for slot in series if slot["included_in_chart"]]
     values = [Decimal(slot["point"]["display"].replace(",", "")) for slot in bars]
     max_abs = max((abs(value) for value in values), default=Decimal(0)) or Decimal(1)
-    side = bars[0]["point"]["side"]
+    side = _series_side([slot["point"] for slot in bars])
     side_label = _side_label(side)
     if any(slot["point"].get("net") for slot in bars):
         side_label = f"{side_label} · 借貸淨額"
@@ -972,7 +1017,7 @@ def _trend_svg(quarters: list[dict[str, Any]], mode: str | None) -> str:
     values = [
         Decimal(slot["point"]["display"].replace(",", "")) for slot in points
     ]
-    side = points[0]["point"]["side"]
+    side = _series_side([slot["point"] for slot in points])
     side_label = _side_label(side)
     if any(slot["point"].get("net") for slot in points):
         side_label = f"{side_label} · 借貸淨額"

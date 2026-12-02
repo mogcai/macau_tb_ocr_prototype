@@ -44,7 +44,7 @@
   </form>
 </section>
 
-<p class="meta multi-hint">按住 ⌘（Mac）或 Ctrl（Windows）可多選。未提交時預設全部機構、最可畫的一個候選、三個結算日；提交後完全沒有選取，會顯示「未選」，不會自動變回全部。要同時比較資產與負債，勾選「貸方 × -1」。</p>
+<p class="meta multi-hint">按住 ⌘（Mac）或 Ctrl（Windows）可多選。未提交時預設全部機構、最可畫的一個候選、全部已發現結算日；提交後完全沒有選取，會顯示「未選」，不會自動變回全部。要同時比較資產與負債，勾選「貸方 × -1」。</p>
 {% for key in model.ignored_entities %}
 <p class="note">已忽略不屬於這個分組的機構：{{ key }}</p>
 {% endfor %}
